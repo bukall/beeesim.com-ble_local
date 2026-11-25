@@ -1,0 +1,45 @@
+// Test runner.
+//   node tools/test/run.js                 -> core + all device suites (web, ui, versions, sync, offline)
+//   node tools/test/run.js core ui         -> only the given suites
+//   node tools/test/run.js --install       -> build + install the debug APK first
+// Results: test-shots/latest/<suite>.json + screenshots, summary in test-shots/latest/summary.json
+'use strict';
+const path = require('path');
+const fs = require('fs');
+const { execSync } = require('child_process');
+const L = require('./lib');
+
+const ALL = ['core', 'web', 'ui', 'versions', 'sync', 'offline'];
+const DEVICE = new Set(['web', 'ui', 'versions', 'sync', 'offline']);
+
+(async () => {
+  const args = process.argv.slice(2);
+  const install = args.includes('--install');
+  const names = args.filter(a => !a.startsWith('--'));
+  const suites = names.length ? names : ALL;
+  if (install) {
+    console.log('building debug APK …');
+    execSync('gradlew.bat assembleDebug --console=plain -q', { cwd: L.ROOT, stdio: 'inherit', env: Object.assign({}, process.env, { JAVA_HOME: process.env.JAVA_HOME || 'C:\\AndroidDev\\jdk-17.0.20.1+1' }) });
+    console.log(L.adb('install', '-r', path.join(L.ROOT, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')));
+  }
+  if (suites.some(n => DEVICE.has(n))) {
+    console.log('device:', L.device());
+    if (!L.wakeAndUnlock()) console.log('WARNING: the screen is locked – unlock the phone, results will be wrong');
+    if (!L.grantPermissions()) console.log('WARNING: Bluetooth permissions could not be granted');
+    L.clearLog();
+  }
+  const reports = [];
+  for (const n of suites) {
+    const file = path.join(__dirname, n + '.test.js');
+    if (!fs.existsSync(file)) { console.log('unknown suite', n); continue; }
+    reports.push(await L.runSuite(n, require(file)));
+  }
+  fs.writeFileSync(path.join(L.OUT, 'logcat.txt'), L.logcat());
+  const pass = reports.reduce((a, r) => a + r.pass, 0), total = reports.reduce((a, r) => a + r.total, 0);
+  const summary = { date: new Date().toISOString(), pass, total, suites: reports.map(r => ({ suite: r.suite, pass: r.pass, total: r.total, seconds: r.seconds, failed: r.results.filter(x => !x.ok).map(x => x.name) })) };
+  fs.writeFileSync(path.join(L.OUT, 'summary.json'), JSON.stringify(summary, null, 1));
+  console.log('\n================ SUMMARY ================');
+  summary.suites.forEach(x => console.log(`${x.pass === x.total ? 'OK  ' : 'FAIL'} ${x.suite.padEnd(9)} ${x.pass}/${x.total}  ${x.seconds}s  ${x.failed.join('; ')}`));
+  console.log(`TOTAL ${pass}/${total}   -> ${path.relative(L.ROOT, L.OUT)}`);
+  process.exit(pass === total ? 0 : 1);
+})();

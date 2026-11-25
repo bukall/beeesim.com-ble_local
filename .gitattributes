@@ -1,0 +1,18 @@
+# Default: normalize text files
+* text=auto
+
+# The mirrored website must stay byte-identical to what beeesim.com serves:
+# never convert line endings or touch these files in any way.
+app/src/main/assets/versions/** -text -diff linguist-generated
+
+# Unix scripts must keep LF
+gradlew text eol=lf
+*.sh text eol=lf
+
+# Binary
+*.png binary
+*.jpg binary
+*.jar binary
+*.woff binary
+*.woff2 binary
+*.apk binary

@@ -1,0 +1,13 @@
+{
+  "id": "ui-polish",
+  "name": "界面美化",
+  "description": "细节美化：去除点击高亮、更柔和的卡片圆角与阴影、按压反馈、已连接蓝牙卡片高亮、隐藏滚动条。",
+  "version": "1.0.0",
+  "author": "BeeSIM Offline",
+  "order": 40,
+  "default_enabled": true,
+  "run_at": "document_start",
+  "compat": { "minWeb": "2.0.0" },
+  "css": ["style.css"],
+  "settings": []
+}

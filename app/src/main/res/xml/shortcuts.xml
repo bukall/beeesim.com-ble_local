@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/settings"
+        android:shortcutLongLabel="@string/settings_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.beeesim.ble.offline"
+            android:targetClass="com.beeesim.ble.SettingsActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="ble_log"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/ble_log">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.beeesim.ble.offline"
+            android:targetClass="com.beeesim.ble.SettingsActivity">
+            <extra android:name="page" android:value="log" />
+        </intent>
+    </shortcut>
+</shortcuts>

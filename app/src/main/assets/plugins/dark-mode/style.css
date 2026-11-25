@@ -1,0 +1,136 @@
+/* dark-mode plugin – overrides only colors; layout/source untouched.
+   Unlayered rules beat the site's Tailwind @layer utilities. */
+html[data-bee-theme="oled"] {
+  --bee-bg: #000000;
+  --bee-surface: #0f0f10;
+  --bee-surface-2: #17171a;
+  --bee-surface-3: #212125;
+  --bee-border: #232327;
+  --bee-text: #ececf1;
+  --bee-text-2: #b9b9c3;
+  --bee-text-3: #85858f;
+  --bee-header: #000000;
+  --bee-accent-soft: rgba(64, 158, 255, .16);
+}
+html[data-bee-theme="dark"] {
+  --bee-bg: #141416;
+  --bee-surface: #1d1d20;
+  --bee-surface-2: #26262a;
+  --bee-surface-3: #303035;
+  --bee-border: #313136;
+  --bee-text: #ececf1;
+  --bee-text-2: #bdbdc6;
+  --bee-text-3: #8d8d97;
+  --bee-header: #1d1d20;
+  --bee-accent-soft: rgba(64, 158, 255, .18);
+}
+html[data-bee-theme][data-bee-accent-header] { --bee-header: #2f6fb8; }
+
+html[data-bee-theme],
+html[data-bee-theme] body {
+  background-color: var(--bee-bg) !important;
+  color: var(--bee-text);
+}
+
+/* --- Vant variables (the site uses a few Vant components) --- */
+html[data-bee-theme] {
+  --van-background: var(--bee-bg);
+  --van-background-2: var(--bee-surface);
+  --van-background-3: var(--bee-surface-2);
+  --van-text-color: var(--bee-text);
+  --van-text-color-2: var(--bee-text-3);
+  --van-text-color-3: var(--bee-text-3);
+  --van-border-color: var(--bee-border);
+  --van-active-color: var(--bee-surface-3);
+  --van-gray-1: var(--bee-surface-2);
+  --van-gray-2: var(--bee-surface-2);
+  --van-gray-3: var(--bee-surface-3);
+  --van-white: var(--bee-surface);
+  --van-switch-background: var(--bee-surface-3);
+  --van-switch-node-background: #f2f2f5;
+  --van-popup-background: var(--bee-surface);
+  --van-dialog-background: var(--bee-surface);
+  --van-cell-background: var(--bee-surface);
+  --van-field-input-text-color: var(--bee-text);
+}
+
+/* --- surfaces --- */
+html[data-bee-theme] .bg-white { background-color: var(--bee-surface) !important; }
+html[data-bee-theme] .bg-gray-100,
+html[data-bee-theme] .bg-neutral-100 { background-color: var(--bee-bg) !important; }
+html[data-bee-theme] .bg-gray-50,
+html[data-bee-theme] .bg-neutral-50 { background-color: var(--bee-surface-2) !important; }
+html[data-bee-theme] .bg-neutral-200 { background-color: var(--bee-surface-3) !important; }
+html[data-bee-theme] .bg-blue-50 { background-color: var(--bee-accent-soft) !important; }
+html[data-bee-theme] .bg-blue-100 { background-color: rgba(64, 158, 255, .26) !important; }
+html[data-bee-theme] .bg-\[\#fffbe8\] { background-color: #241f0c !important; color: #f3d37a; }
+/* cards inside a gray container (e.g. firmware panel) */
+html[data-bee-theme] .bg-white .bg-gray-100,
+html[data-bee-theme] .bg-white .bg-neutral-100 { background-color: var(--bee-surface-2) !important; }
+html[data-bee-theme] .active\:bg-neutral-100:active { background-color: var(--bee-surface-3) !important; }
+html[data-bee-theme] .my-tabs-button { background-color: var(--bee-surface-2) !important; color: var(--bee-text-2); }
+
+/* header + tab bar */
+html[data-bee-theme] header.bg-blue-400 { background-color: var(--bee-header) !important; box-shadow: 0 1px 0 var(--bee-border); }
+html[data-bee-theme] footer.bg-white { background-color: var(--bee-bg) !important; }
+html[data-bee-theme] .shadow-t { --tw-shadow: 0 -1px 0 0 var(--bee-border) !important; }
+html[data-bee-theme] .shadow,
+html[data-bee-theme] .shadow-lg { --tw-shadow-color: rgba(0, 0, 0, .6) !important; }
+
+/* --- text --- */
+html[data-bee-theme] .text-gray-900,
+html[data-bee-theme] .text-gray-800,
+html[data-bee-theme] .text-gray-700 { color: var(--bee-text) !important; }
+html[data-bee-theme] .text-gray-600 { color: var(--bee-text-2) !important; }
+html[data-bee-theme] .text-gray-500,
+html[data-bee-theme] .text-gray-500\!,
+html[data-bee-theme] .text-neutral-500,
+html[data-bee-theme] .text-gray-400,
+html[data-bee-theme] .text-neutral-400,
+html[data-bee-theme] .text-info { color: var(--bee-text-3) !important; }
+html[data-bee-theme] .text-black { color: var(--bee-text) !important; }
+html[data-bee-theme] .text-blue-400 { color: #6cb2ff !important; }
+/* state colors must win over the gray overrides above */
+html[data-bee-theme] .aria-checked\:text-blue-500[aria-checked="true"] { color: var(--color-blue-500) !important; }
+html[data-bee-theme] .aria-selected\:text-primary[aria-selected="true"] { color: var(--color-primary) !important; }
+html[data-bee-theme] .aria-selected\:bg-blue-50[aria-selected="true"] { background-color: var(--bee-accent-soft) !important; }
+html[data-bee-theme] .text-primary,
+html[data-bee-theme] .text-primary\! { color: var(--color-primary) !important; }
+
+/* --- borders --- */
+html[data-bee-theme] .border-gray-100,
+html[data-bee-theme] .border-gray-200,
+html[data-bee-theme] .border-gray-300,
+html[data-bee-theme] .border-neutral-200 { border-color: var(--bee-border) !important; }
+html[data-bee-theme] .border-black { border-color: #4a4a52 !important; }
+html[data-bee-theme] .border-b,
+html[data-bee-theme] .border-t,
+html[data-bee-theme] .border-l { border-color: var(--bee-border); }
+html[data-bee-theme] .divide-y > * { border-color: var(--bee-border); }
+
+/* --- form controls --- */
+html[data-bee-theme] input,
+html[data-bee-theme] textarea,
+html[data-bee-theme] select {
+  color: var(--bee-text);
+  caret-color: #409eff;
+}
+html[data-bee-theme] input::placeholder,
+html[data-bee-theme] textarea::placeholder { color: var(--bee-text-3) !important; }
+html[data-bee-theme] button[aria-disabled="true"],
+html[data-bee-theme] .aria-disabled\:disabled[aria-disabled="true"] { background-color: var(--bee-surface-3) !important; color: var(--bee-text-3) !important; }
+
+/* popups / overlays */
+html[data-bee-theme] .mb-popup { color: var(--bee-text); }
+html[data-bee-theme] .bg-black\/60 { background-color: rgba(0, 0, 0, .72) !important; }
+
+/* scrollbars */
+html[data-bee-theme] .scroll-y-beautify::-webkit-scrollbar-thumb,
+html[data-bee-theme] .scroll-x-beautify::-webkit-scrollbar-thumb { background-color: var(--bee-surface-3) !important; }
+
+/* images */
+html[data-bee-theme][data-bee-dim] img[src*="bg@"] { filter: brightness(.45) saturate(.9); }
+html[data-bee-theme][data-bee-dim] img:not([src*="logo"]):not([src*="favicon"]):not([src^="data:"]):not([src*="bg@"]) { filter: brightness(.82); }
+
+/* selection */
+html[data-bee-theme] ::selection { background: rgba(64, 158, 255, .35); }

@@ -1,0 +1,18 @@
+{
+  "id": "ble-chooser",
+  "name": "蓝牙连接界面",
+  "description": "用美化后的底部弹窗替换系统的蓝牙设备选择框：信号强度、上次连接标记、按信号排序、可自动连接上次设备。关闭后使用原生对话框。",
+  "version": "1.0.0",
+  "author": "BeeSIM Offline",
+  "order": 20,
+  "default_enabled": true,
+  "run_at": "document_start",
+  "compat": { "minWeb": "2.0.0" },
+  "js": ["main.js"],
+  "settings": [
+    { "key": "scan_seconds", "type": "number", "label": "扫描时长（秒）", "default": 20, "min": 5, "max": 60, "step": 5 },
+    { "key": "auto_pick_last", "type": "bool", "label": "发现上次连接的设备时自动连接", "default": false },
+    { "key": "show_mac", "type": "bool", "label": "显示设备 MAC 地址", "default": true },
+    { "key": "haptic", "type": "bool", "label": "选择设备时振动反馈", "default": true }
+  ]
+}

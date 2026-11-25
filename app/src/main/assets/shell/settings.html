@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>设置</title>
+<script>document.documentElement.setAttribute("data-theme",new URLSearchParams(location.search).get("theme")||"light")</script>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<div id="app">
+  <header class="bar">
+    <button class="back" id="back" aria-label="返回"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+    <h1 id="title">设置</h1>
+    <span class="bar-r" id="barR"></span>
+  </header>
+  <main id="view"></main>
+</div>
+<div id="modal" hidden></div>
+<div id="toast" hidden></div>
+<script src="settings.js"></script>
+</body>
+</html>

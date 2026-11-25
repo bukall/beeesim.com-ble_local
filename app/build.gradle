@@ -1,0 +1,34 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.beeesim.ble'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.beeesim.ble.offline'
+        minSdk 24
+        targetSdk 36
+        versionCode 3
+        versionName '1.1.1'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // 使用 debug 签名，方便直接安装；正式发布请替换为自己的签名
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        // 网页资源原样打包，不压缩 js/css 以便 WebView 读取更快
+        noCompress += ['js', 'css', 'html', 'woff', 'png', 'jpg']
+    }
+}

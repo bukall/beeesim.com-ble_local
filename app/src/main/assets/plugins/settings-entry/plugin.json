@@ -1,0 +1,17 @@
+{
+  "id": "settings-entry",
+  "name": "设置入口",
+  "description": "在网页上显示一个可拖动的悬浮按钮，点击打开菜单：App 设置、主题快速切换。关闭后可在桌面长按 App 图标 → “设置”进入。",
+  "version": "1.0.0",
+  "author": "BeeSIM Offline",
+  "order": 30,
+  "default_enabled": true,
+  "run_at": "document_start",
+  "js": ["main.js"],
+  "settings": [
+    { "key": "opacity", "type": "number", "label": "悬浮按钮不透明度（%）", "default": 85, "min": 30, "max": 100, "step": 5 },
+    { "key": "size", "type": "select", "label": "悬浮按钮大小", "default": "m",
+      "options": [ { "value": "s", "label": "小" }, { "value": "m", "label": "中" }, { "value": "l", "label": "大" } ] },
+    { "key": "auto_dock", "type": "bool", "label": "松手后自动贴边", "default": true }
+  ]
+}
