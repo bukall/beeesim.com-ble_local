@@ -13,6 +13,10 @@ async function run(s) {
 
   const boot = await p.ev(`({site: __BEE_BOOT__.site.id, plugins: __BEE_BOOT__.plugins.map(x => x.id), bt: !!navigator.bluetooth})`);
   s.check('page boots with core + plugins', boot.bt && boot.plugins.length > 0, boot);
+  // es9-direct: the default (off) is checked in core (manifest); here: the hook is active exactly when
+  // the plugin is enabled on this phone (the user may have switched it on)
+  const es9 = await p.ev(`({injected: __BEE_BOOT__.plugins.some(x => x.id === 'es9-direct'), hook: !!window.__beeEs9Direct})`);
+  s.check('es9-direct hook active only when the plugin is enabled', es9.injected === es9.hook, es9);
 
   const dev = await s.step('ble connect', () => B.connect(p));
   s.check('ble connect', !!dev, dev);
@@ -28,7 +32,9 @@ async function run(s) {
     const eid = await p.ev(`(() => { const e = [...document.querySelectorAll('div,p,span')].find(x => /^EID\\s*\\d{32}$/.test(x.textContent.trim())); if (!e) return null; (e.querySelector('.iconify') || e).click(); return e.textContent.trim(); })()`);
     await L.sleep(800);
     const clip = await p.ev('navigator.clipboard.readText()');
-    s.check('copy EID via native clipboard', !!eid && eid.includes(clip), { eid, clip });
+    // the copied value must be the 32-digit EID itself (an empty clipboard must not pass)
+    const digits = (eid || '').replace(/\D/g, '');
+    s.check('copy EID via native clipboard', digits.length === 32 && String(clip || '').replace(/\D/g, '') === digits, { eid, clip });
   });
   await s.step('free memory', async () => {
     await p.ev(`__t.clickText('^查看剩余可用容量$')`);
@@ -63,6 +69,23 @@ async function run(s) {
     await p.ev(`__t.clickText('^(解析|Parse)$')`);
     await L.sleep(1000);
     s.check('tlv parser', /"tag": "4F"/.test(await p.ev('__t.text()')));
+  });
+  // A-R4: the site reloads itself (e.g. language switch): the native side must drop the old page's
+  // connection, and the new page must be able to connect again
+  await s.step('page reload resets native BLE', async () => {
+    await B.home(p);
+    if (!await p.ev('__t.connected()')) await B.connect(p);
+    const drops = () => (L.logcat(['BeeBLE']).match(/page closed: dropping 1 connection/g) || []).length;
+    const before = drops();   // (no log clearing: the final "no BLE errors" check must see the whole run)
+    await p.ev('location.reload(); true').catch(() => {});
+    await L.sleep(2000);
+    await p.waitFor(`!!document.querySelector('#app') && !!document.querySelector('#app').__vue_app__`, 15000);
+    await B.install(p);
+    await L.sleep(800);
+    const log = L.logcat(['BeeBLE']);
+    s.check('reload: native connection dropped with the old page', drops() > before && !await p.ev('__t.connected()'), log.split('\n').filter(l => /BeeBLE/.test(l)).slice(-4));
+    const d3 = await B.connect(p);
+    s.check('reload: new page connects again', !!d3, d3);
   });
   await B.home(p);
   await s.step('disconnect / reconnect', async () => {

@@ -10,10 +10,21 @@ async function run(s) {
     L.network(false);
     s.check('network disabled', await L.waitOnline(false, 30000));
     L.clearLog();
-    const p = await B.mainPage({ fresh: true });
-    const failed = [];
+    let p = await B.mainPage({ fresh: true });
+    // Listen BEFORE the page loads (reload with the listener attached), and record every request:
+    // a local file that is missing falls through to the network and fails offline, so a failed
+    // request to beeesim.com/ble or /static is exactly the bug this check must catch.
+    const failed = [], reqs = {};
     await p.send('Network.enable');
-    p.on(d => { if (d.method === 'Network.loadingFailed') failed.push(d.params.errorText); });
+    p.on(d => {
+      if (d.method === 'Network.requestWillBeSent') reqs[d.params.requestId] = d.params.request.url;
+      if (d.method === 'Network.loadingFailed') failed.push({ url: reqs[d.params.requestId] || '?', err: d.params.errorText });
+      if (d.method === 'Network.responseReceived' && d.params.response.status >= 400) failed.push({ url: d.params.response.url, err: 'HTTP ' + d.params.response.status });
+    });
+    await p.ev('location.reload(); true').catch(() => {});   // same DevTools session survives a reload
+    await L.sleep(1500);
+    await p.waitFor(`!!document.querySelector('#app') && !!document.querySelector('#app').__vue_app__`, 15000);
+    await B.install(p);
     const boot = await p.ev(`({title: document.title, plugins: __BEE_BOOT__.plugins.length, text: document.querySelector('#app').innerText.slice(0, 60)})`);
     s.check('cold start offline shows the app', /BeeSIM/.test(boot.title) && /BeeSIM/.test(boot.text), boot);
     await B.closeOverlay(p);
@@ -38,7 +49,11 @@ async function run(s) {
       await B.closeOverlay(p);
       await B.home(p);
     });
-    s.check('no local asset failed to load', !failed.some(e => !/INTERNET|NAME_NOT_RESOLVED|NETWORK/.test(e)), failed.slice(0, 5));
+    // offline, ONLY the app's own files may load: anything under beeesim.com/ble/, /static/ or a mirrored
+    // third-party host that failed is a missing local file. Online API calls (/fetch/...) may fail.
+    const local = failed.filter(f => /^https:\/\/beeesim\.com\/(ble\/|static\/)|^https:\/\/at\.alicdn\.com\//.test(f.url) && !/\/fetch\//.test(f.url));
+    s.check('no local asset failed to load (incl. first page load)', local.length === 0, local.slice(0, 5));
+    s.check('request listener really saw the page load', Object.keys(reqs).length > 5, Object.keys(reqs).length + ' requests');
     p.close();
   } finally {
     L.network(true, saved);

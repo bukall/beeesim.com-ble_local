@@ -57,8 +57,11 @@
     toggle: function () {
       var t = effective();
       var next = t === 'light' ? (s().last_dark || 'oled') : 'light';
-      if (t !== 'light') App.setSetting(ID, 'last_dark', t);
-      return App.setSetting(ID, 'mode', next).then(function () { return next; });
+      // remember the dark variant locally (no extra native write / theme refresh), then ONE setting change
+      if (t !== 'light') s().last_dark = t;
+      var p = App.setSetting(ID, 'mode', next);
+      if (t !== 'light') App.native.call('setPluginSetting', [ID, 'last_dark', t]).catch(function () {});
+      return p.then(function () { return next; });
     }
   };
   apply();

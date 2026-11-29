@@ -43,24 +43,23 @@ import org.json.JSONObject;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * Native implementation behind the Web Bluetooth polyfill (assets/native/webbluetooth.js).
- * JS calls {@link #invoke(int, String, String)}; results are delivered back with
- * window.__beeBLE._resolve/_reject/_event.
+ * Native implementation behind the Web Bluetooth polyfill (assets/core/webbluetooth.js) and the
+ * plugin host (assets/core/bridge.js). JS calls {@link #invoke(String, int, String, String)};
+ * results are delivered back with window.__beeBLE._resolve/_reject/_event.
  */
 @SuppressLint("MissingPermission")
 public final class BleBridge {
     private static final String TAG = "BeeBLE";
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final long OP_TIMEOUT_MS = 10_000;
+    private static final long STALE_WAIT_MS = 8_000;   // max wait for the late answer of a timed-out op
     private static final long CONNECT_TIMEOUT_MS = 20_000;
-    private static final long SCAN_TIME_MS = 30_000;
 
     private final MainActivity act;
     private final WebView web;
@@ -68,7 +67,7 @@ public final class BleBridge {
     private final BluetoothAdapter adapter;
     private final Map<String, Conn> conns = new HashMap<>();
     private final boolean zh = Locale.getDefault().getLanguage().startsWith("zh");
-    static volatile boolean logData = true;
+    static volatile boolean logData = false;   // set from prefs in MainActivity.onCreate
 
     BleBridge(MainActivity act, WebView web) {
         this.act = act;
@@ -79,11 +78,24 @@ public final class BleBridge {
 
     private String t(String zhText, String en) { return zh ? zhText : en; }
 
+    /** error text for the page: never "null" (memory.md: messages must always say what went wrong) */
+    static String msg(Throwable e) {
+        String m = e == null ? null : e.getMessage();
+        return m == null || m.isEmpty() || "null".equals(m) ? (e == null ? "Unknown error" : e.getClass().getSimpleName()) : m;
+    }
+
     // ======================================================================== JS entry
+    /** token: secret from window.__BEE_BOOT__ (see LocalAssetServer), proves the call comes from our page */
     @JavascriptInterface
-    public void invoke(final int id, final String method, final String argsJson) {
-        if (!act.isTrustedPage()) {
-            reject(id, "SecurityError", "Untrusted origin");
+    public void invoke(final String token, final int id, final String method, final String argsJson) {
+        if (!act.isTrustedPage() || !LocalAssetServer.checkToken(token)) {
+            Log.w(TAG, "rejected bridge call " + method + " (untrusted frame)");
+            // still reject (not just silently drop): addJavascriptInterface already exposes this
+            // object's mere existence to every frame, so answering leaks nothing new; what this
+            // avoids is a *legitimate* page call hanging forever if isTrustedPage() is momentarily
+            // false during a page transition race. A genuinely foreign frame's own id never matches
+            // anything in our page's `pending` map, so _reject() on it is a harmless no-op there.
+            reject(id, "NotSupportedError", "untrusted frame");
             return;
         }
         main.post(() -> {
@@ -91,7 +103,7 @@ public final class BleBridge {
                 dispatch(id, method, new JSONArray(argsJson == null ? "[]" : argsJson));
             } catch (Throwable e) {
                 Log.e(TAG, "invoke " + method, e);
-                reject(id, "NetworkError", String.valueOf(e.getMessage()));
+                reject(id, "NetworkError", msg(e));
             }
         });
     }
@@ -102,8 +114,8 @@ public final class BleBridge {
             case "requestDevice": requestDevice(id, a.getJSONObject(0)); break;
             case "prepareScan": prepareScan(id); break;
             case "startScan": startJsScan(id, a.getJSONObject(0)); break;
-            case "stopScan": stopScanEngine("js"); resolve(id, "null"); break;
-            case "pickDevice": pickDevice(id, a.getString(0), a.optString(1, null)); break;
+            case "stopScan": if ("js".equals(scanOwner)) stopScanEngine("js"); resolve(id, "null"); break;
+            case "pickDevice": pickDevice(id, a.getString(0), optStr(a, 1)); break;
             case "connect": connect(id, a.getString(0)); break;
             case "disconnect": disconnect(a.getString(0)); resolve(id, "null"); break;
             case "getServices": getServices(id, a.getString(0)); break;
@@ -115,27 +127,57 @@ public final class BleBridge {
             case "keepScreenOn": act.keepScreenOn(a.getBoolean(0)); resolve(id, "null"); break;
             case "copyText": {
                 ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null) { reject(id, "NotSupportedError", "Clipboard service unavailable."); break; }
                 cm.setPrimaryClip(ClipData.newPlainText("BeeSIM", a.getString(0)));
                 resolve(id, "null");
                 break;
             }
             case "readText": {
                 ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
-                CharSequence s = cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0
-                        ? cm.getPrimaryClip().getItemAt(0).coerceToText(act) : "";
-                resolve(id, JSONObject.quote(String.valueOf(s)));
+                ClipData clip = cm == null ? null : cm.getPrimaryClip();   // may be null even after hasPrimaryClip()
+                CharSequence s = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).coerceToText(act) : "";
+                resolve(id, JSONObject.quote(s == null ? "" : s.toString()));
                 break;
             }
-            case "saveFile": resolve(id, JSONObject.quote(act.saveFile(a.getString(0), a.getString(1), a.getString(2)))); break;
+            case "saveFile": {
+                // decoding + writing a large file must not block the UI thread
+                final String fn = a.getString(0), mt = a.getString(1), b64 = a.getString(2);
+                new Thread(() -> {
+                    try { resolve(id, JSONObject.quote(act.saveFile(fn, mt, b64))); }
+                    catch (Throwable e) {
+                        Log.e(TAG, "saveFile", e);   // the page (bridge.js saveUrl) shows the error toast
+                        reject(id, "NetworkError", msg(e));
+                    }
+                }, "save-file").start();
+                break;
+            }
             case "setThemeColor": act.setThemeColor(a.getString(0)); resolve(id, "null"); break;
-            case "setSystemBars": act.setSystemBars(a.optString(0, null), a.optString(1, null)); resolve(id, "null"); break;
+            case "setSystemBars": act.setSystemBars(optStr(a, 0), optStr(a, 1)); resolve(id, "null"); break;
             case "openSettings": act.openSettings(); resolve(id, "null"); break;
             case "setPluginSetting": {
                 // persist without reloading the page (the plugin applies the change live)
                 VersionManager.Version v = act.currentVersion();
-                if (v != null) PluginManager.get(act).setSetting(v.id, a.getString(0), a.getString(1), a.opt(2), false);
-                act.onThemeMaybeChanged();
+                if (v == null) {
+                    // no active source version right now: nothing was actually saved, say so instead
+                    // of a silent fake success (the page would otherwise believe the setting stuck)
+                    reject(id, "InvalidStateError", "No active source version; setting was not saved.");
+                    break;
+                }
+                PluginManager.get(act).setSetting(v.id, a.getString(0), a.getString(1), a.opt(2), false);
+                // only settings that change the effective theme need the native window colors refreshed
+                if ("dark-mode".equals(a.getString(0)) && a.getString(1).matches("mode|system_oled")) act.onThemeMaybeChanged();
                 resolve(id, "null");
+                break;
+            }
+            case "es9": {
+                // es9-direct plugin: one ES9+ call straight to the SM-DP+ (args: host, action, body, protocol, tls)
+                VersionManager.Version v = act.currentVersion();
+                PluginManager pmg = PluginManager.get(act);
+                PluginManager.Plugin p = v == null ? null : pmg.find(v, "es9-direct");
+                if (p == null || !pmg.isEnabled(v, p)) { reject(id, "NotAllowedError", "es9-direct plugin is disabled"); break; }
+                final String host = a.getString(0), action = a.getString(1), body = a.getString(2), proto = optStr(a, 3);
+                final boolean relaxed = "relaxed".equals(optStr(a, 4));
+                new Thread(() -> resolve(id, Es9Direct.call(act, host, action, body, proto, relaxed).toString()), "es9-" + action).start();
                 break;
             }
             case "toast": act.toast(a.getString(0)); resolve(id, "null"); break;
@@ -145,9 +187,26 @@ public final class BleBridge {
         }
     }
 
+    /** like optString, but a JS null / missing value is null (org.json's optString would return "null") */
+    static String optStr(JSONArray a, int i) {
+        return a.isNull(i) ? null : a.optString(i, null);
+    }
+
     // ======================================================================== JS callbacks
+    private volatile boolean dead;   // set by shutdown(): the WebView is (about to be) destroyed
+
     private void js(String code) {
-        main.post(() -> web.evaluateJavascript("window.__beeBLE&&window.__beeBLE." + code, null));
+        if (dead) return;
+        main.post(() -> {
+            if (dead || act.isDestroyed()) return;
+            web.evaluateJavascript("window.__beeBLE&&window.__beeBLE." + code, null);
+        });
+    }
+
+    /** final close from Activity.onDestroy: nothing is sent to the page any more */
+    void shutdown() {
+        dead = true;
+        close();
     }
     void resolve(int id, String json) { js("_resolve(" + id + "," + json + ")"); }
     void reject(int id, String name, String msg) {
@@ -200,30 +259,51 @@ public final class BleBridge {
     interface ScanSink { void found(Found f); void stopped(String reason); }
 
     private final Map<String, Found> scanned = new HashMap<>();
+    private final ArrayDeque<Long> scanStarts = new ArrayDeque<>();   // elapsedRealtime of recent scan starts
     private ScanCallback scanCb;
     private String scanOwner;
     private ScanSink scanSink;
     private final Runnable scanTimeout = () -> stopScanEngine(null);
 
-    private boolean matches(JSONObject opts, ScanResult r, String name) {
-        if (opts.optBoolean("acceptAllDevices")) return true;
+    /** one requestDevice() filter, parsed once per scan (not for every advertisement) */
+    private static final class Filter {
+        String name, namePrefix;
+        final List<ParcelUuid> services = new ArrayList<>();
+    }
+
+    /** null = accept all devices; an empty list matches nothing */
+    private static List<Filter> parseFilters(JSONObject opts) {
+        if (opts.optBoolean("acceptAllDevices")) return null;
+        List<Filter> out = new ArrayList<>();
         JSONArray filters = opts.optJSONArray("filters");
-        if (filters == null) return false;
-        ScanRecord rec = r.getScanRecord();
-        List<ParcelUuid> uuids = rec != null ? rec.getServiceUuids() : null;
+        if (filters == null) return out;
         for (int i = 0; i < filters.length(); i++) {
             JSONObject f = filters.optJSONObject(i);
             if (f == null) continue;
-            boolean ok = true;
-            if (f.has("name") && !f.optString("name").equals(name)) ok = false;
-            if (ok && f.has("namePrefix") && (name == null || !name.startsWith(f.optString("namePrefix")))) ok = false;
+            Filter x = new Filter();
+            if (f.has("name")) x.name = f.optString("name");
+            if (f.has("namePrefix")) x.namePrefix = f.optString("namePrefix");
             JSONArray svcs = f.optJSONArray("services");
-            if (ok && svcs != null) {
-                for (int k = 0; k < svcs.length() && ok; k++) {
-                    ParcelUuid want = ParcelUuid.fromString(svcs.optString(k));
-                    if (uuids == null || !uuids.contains(want)) ok = false;
-                }
+            boolean bad = false;
+            if (svcs != null) for (int k = 0; k < svcs.length(); k++) {
+                try { x.services.add(ParcelUuid.fromString(svcs.optString(k))); } catch (Exception e) { bad = true; }
             }
+            // a filter without any usable criterion must not turn into "match every device"
+            if (bad || (x.name == null && x.namePrefix == null && x.services.isEmpty())) continue;
+            out.add(x);
+        }
+        return out;
+    }
+
+    private static boolean matches(List<Filter> filters, ScanResult r, String name) {
+        if (filters == null) return true;
+        ScanRecord rec = r.getScanRecord();
+        List<ParcelUuid> uuids = rec != null ? rec.getServiceUuids() : null;
+        for (Filter f : filters) {
+            if (f.name != null && !f.name.equals(name)) continue;
+            if (f.namePrefix != null && (name == null || !name.startsWith(f.namePrefix))) continue;
+            boolean ok = true;
+            for (ParcelUuid want : f.services) if (uuids == null || !uuids.contains(want)) { ok = false; break; }
             if (ok) return true;
         }
         return false;
@@ -231,9 +311,21 @@ public final class BleBridge {
 
     /** returns null on success, else error message */
     private String startScanEngine(String owner, JSONObject opts, long durationMs, ScanSink sink) {
-        stopScanEngine("restart");
+        // a scan of another owner (native dialog vs page chooser) is told that it was replaced
+        // (a rescan by the same owner is silent, so the page chooser does not flash "finished")
+        stopScanEngine(owner.equals(scanOwner) ? "restart" : "replaced");
         BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) return "Bluetooth LE scanner unavailable";
+        final List<Filter> filters = parseFilters(opts);
+        // Android silently returns NO results after the 5th scan start within 30 s: say so instead
+        long now = android.os.SystemClock.elapsedRealtime();
+        while (!scanStarts.isEmpty() && now - scanStarts.peekFirst() > 30_000) scanStarts.pollFirst();
+        if (scanStarts.size() >= 5) {
+            long secs = (30_000 - (now - scanStarts.peekFirst())) / 1000 + 1;
+            return t("扫描过于频繁，请 " + secs + " 秒后再试", "Scanning too often, retry in " + secs + " s");
+        }
+        // forget devices of earlier scans (connected ones keep their BluetoothDevice)
+        scanned.keySet().retainAll(conns.keySet());
         scanOwner = owner;
         scanSink = sink;
         scanCb = new ScanCallback() {
@@ -241,7 +333,8 @@ public final class BleBridge {
             @Override public void onBatchScanResults(List<ScanResult> results) { for (ScanResult r : results) onResult(r); }
             @Override public void onScanFailed(int errorCode) {
                 BleLog.e("scan failed " + errorCode);
-                main.post(() -> stopScanEngine("error " + errorCode));
+                final ScanCallback me = this;
+                main.post(() -> { if (scanCb == me) stopScanEngine("error " + errorCode); });
             }
             private void onResult(ScanResult r) {
                 ScanRecord rec = r.getScanRecord();
@@ -249,10 +342,11 @@ public final class BleBridge {
                 if (name == null) {
                     try { name = r.getDevice().getName(); } catch (SecurityException ignored) { }
                 }
-                if (!matches(opts, r, name)) return;
+                if (!matches(filters, r, name)) return;
                 final String fname = name;
+                final ScanCallback me = this;
                 main.post(() -> {
-                    if (scanCb == null) return;
+                    if (scanCb != me) return;   // result of an older scan arriving late
                     String addr = r.getDevice().getAddress();
                     Found f = scanned.get(addr);
                     boolean isNew = f == null;
@@ -272,9 +366,12 @@ public final class BleBridge {
         ScanSettings settings = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
         try {
             scanner.startScan(null, settings, scanCb);
+            scanStarts.addLast(now);
         } catch (Exception e) {
             scanCb = null;
-            return String.valueOf(e.getMessage());
+            scanOwner = null;
+            scanSink = null;
+            return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         }
         BleLog.i("scan start (" + owner + ", " + durationMs / 1000 + "s) " + opts.optJSONArray("filters"));
         main.postDelayed(scanTimeout, durationMs);
@@ -289,6 +386,7 @@ public final class BleBridge {
             if (s != null) s.stopScan(scanCb);
         } catch (Exception ignored) { }
         scanCb = null;
+        scanOwner = null;
         BleLog.i("scan stop (" + (reason == null ? "timeout" : reason) + ")");
         ScanSink s = scanSink;
         scanSink = null;
@@ -362,28 +460,38 @@ public final class BleBridge {
             @Override public Object getItem(int i) { return items.get(i); }
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View cv, ViewGroup parent) {
-                LinearLayout row = new LinearLayout(act);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding((int) (14 * dp), (int) (12 * dp), (int) (14 * dp), (int) (12 * dp));
-                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-                bg.setColor(card);
-                bg.setCornerRadius(14 * dp);
-                row.setBackground(bg);
+                // rows are recycled and only their texts change, so RSSI updates do not rebuild views
+                LinearLayout wrap = cv instanceof LinearLayout ? (LinearLayout) cv : null;
+                TextView n, d;
+                if (wrap == null) {
+                    LinearLayout row = new LinearLayout(act);
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setPadding((int) (14 * dp), (int) (12 * dp), (int) (14 * dp), (int) (12 * dp));
+                    android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                    bg.setColor(card);
+                    bg.setCornerRadius(14 * dp);
+                    row.setBackground(bg);
+                    n = new TextView(act);
+                    n.setTextColor(fg);
+                    n.setTextSize(16);
+                    n.getPaint().setFakeBoldText(true);
+                    d = new TextView(act);
+                    d.setTextColor(sub);
+                    d.setTextSize(12);
+                    row.addView(n);
+                    row.addView(d);
+                    wrap = new LinearLayout(act);
+                    wrap.setPadding(0, (int) (5 * dp), 0, (int) (5 * dp));
+                    wrap.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    wrap.setTag(new TextView[]{n, d});
+                } else {
+                    TextView[] tv = (TextView[]) wrap.getTag();
+                    n = tv[0];
+                    d = tv[1];
+                }
                 Found f = items.get(i);
-                TextView n = new TextView(act);
                 n.setText(f.label(zh));
-                n.setTextColor(fg);
-                n.setTextSize(16);
-                n.getPaint().setFakeBoldText(true);
-                TextView d = new TextView(act);
-                d.setText(f.device.getAddress() + "   " + signal(f.rssi) + "  " + f.rssi + " dBm");
-                d.setTextColor(sub);
-                d.setTextSize(12);
-                row.addView(n);
-                row.addView(d);
-                LinearLayout wrap = new LinearLayout(act);
-                wrap.setPadding(0, (int) (5 * dp), 0, (int) (5 * dp));
-                wrap.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                d.setText(String.format(Locale.ROOT, "%s   %s  %d dBm", f.device.getAddress(), signal(f.rssi), f.rssi));
                 return wrap;
             }
         };
@@ -393,6 +501,7 @@ public final class BleBridge {
         box.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (300 * dp)));
 
         int theme = dark ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert;
+        if (chooser != null) chooser.dismiss();
         final AlertDialog dlg = new AlertDialog.Builder(act, theme)
                 .setTitle(t("连接 BeeSIM", "Connect BeeSIM"))
                 .setView(box)
@@ -403,10 +512,10 @@ public final class BleBridge {
         final ScanSink sink = new ScanSink() {
             @Override public void found(Found f) {
                 if (done[0]) return;
+                // discovery order, no re-sorting by RSSI: rows must not jump while the signal changes
                 if (!items.contains(f)) items.add(f);
-                items.sort((x, y) -> Integer.compare(y.rssi, x.rssi));
                 listAdapter.notifyDataSetChanged();
-                status.setText(t("正在扫描… 已发现 ", "Scanning… found ") + items.size());
+                status.setText(String.format(Locale.ROOT, t("正在扫描… 已发现 %d", "Scanning… found %d"), items.size()));
             }
             @Override public void stopped(String reason) {
                 scanning[0] = false;
@@ -424,7 +533,7 @@ public final class BleBridge {
             spinner.setVisibility(View.VISIBLE);
             status.setText(t("正在扫描附近的蓝牙设备…", "Scanning for nearby devices…"));
             String err = startScanEngine("native", opts, 20_000, sink);
-            if (err != null) { status.setText(t("无法开始扫描：", "Unable to scan: ") + err); return; }
+            if (err != null) { spinner.setVisibility(View.INVISIBLE); status.setText(String.format(t("无法开始扫描：%s", "Unable to scan: %s"), err)); return; }
             scanning[0] = true;
         };
         list.setOnItemClickListener((p, v, pos, rowId) -> {
@@ -440,10 +549,11 @@ public final class BleBridge {
                 BleLog.i("picked " + f.name + " " + f.device.getAddress());
                 resolve(id, r.toString());
             } catch (Exception e) {
-                reject(id, "NotFoundError", String.valueOf(e.getMessage()));
+                reject(id, "NotFoundError", msg(e));
             }
         });
         dlg.setOnDismissListener(d -> {
+            if (chooser == dlg) chooser = null;
             if (done[0]) return;
             done[0] = true;
             stopScanEngine("cancel");
@@ -455,9 +565,12 @@ public final class BleBridge {
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> { stopScanEngine("rescan"); startScan[0].run(); });
             dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> dlg.dismiss());
         });
+        chooser = dlg;
         dlg.show();
         startScan[0].run();
     }
+
+    private AlertDialog chooser;   // native fallback chooser currently shown (closed on page change)
 
     private static String signal(int rssi) {
         return rssi >= -60 ? "▂▄▆█" : rssi >= -70 ? "▂▄▆" : rssi >= -82 ? "▂▄" : "▂";
@@ -484,27 +597,57 @@ public final class BleBridge {
         final ArrayDeque<Op> queue = new ArrayDeque<>();
         Op current;
         Runnable connectTimeout;
+        Runnable retryTask;      // pending 133 retry, cancelled by disconnect()/close()
+        Runnable mtuTask;        // MTU fallback timer of the current attempt
+        Op stale;                // op that timed out: its late callback must not complete the next op
+        final Runnable nextTask = this::next;   // one instance, so it can be removed again
+        /** fires STALE_WAIT_MS after a timeout even when nothing else is queued (the link state must not wait for the next op) */
+        final Runnable staleTask = () -> { if (stale != null) gattStuck(); };
 
         Conn(String a) { address = a; }
 
+        void cancelTimers() {
+            main.removeCallbacks(connectTimeout);
+            main.removeCallbacks(retryTask);
+            main.removeCallbacks(mtuTask);
+            main.removeCallbacks(nextTask);
+            main.removeCallbacks(staleTask);
+            retryTask = null;
+            mtuTask = null;
+        }
+
         void start() {
+            retryTask = null;
+            main.removeCallbacks(mtuTask);
+            mtuTask = null;
             connecting = true;
             mtuDone = false;
+            mtu = 23;          // a reused Conn must not keep the MTU of the previous connection
+            stale = null;
             Found sf = scanned.get(address);
-            BluetoothDevice d = sf != null ? sf.device : adapter.getRemoteDevice(address);
+            BluetoothDevice d;
+            try { d = sf != null ? sf.device : adapter.getRemoteDevice(address); }
+            catch (Exception e) { failConnect("Invalid device id."); return; }
             BleLog.i("connect " + address + (retries > 0 ? " (retry " + retries + ")" : ""));
-            if (Build.VERSION.SDK_INT >= 26) {
-                gatt = d.connectGatt(act, false, this, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK, main);
-            } else {
-                gatt = d.connectGatt(act, false, this, BluetoothDevice.TRANSPORT_LE);
+            try {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    gatt = d.connectGatt(act, false, this, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK, main);
+                } else {
+                    gatt = d.connectGatt(act, false, this, BluetoothDevice.TRANSPORT_LE);
+                }
+            } catch (Exception e) {
+                gatt = null;
+                failConnect("Connection failed: " + msg(e));
+                return;
             }
+            if (gatt == null) { failConnect("Connection failed to start."); return; }
             connectTimeout = () -> failConnect("Connection attempt timed out.");
             main.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS);
         }
 
         void failConnect(String msg) {
             BleLog.e("connect failed: " + msg);
-            main.removeCallbacks(connectTimeout);
+            cancelTimers();
             connecting = false;
             ready = false;
             closeGatt();
@@ -513,6 +656,8 @@ public final class BleBridge {
         }
 
         void closeGatt() {
+            cancelTimers();
+            stale = null;   // a late answer of a closed connection is meaningless
             if (gatt != null) {
                 try { gatt.disconnect(); } catch (Exception ignored) { }
                 try { gatt.close(); } catch (Exception ignored) { }
@@ -536,18 +681,21 @@ public final class BleBridge {
             main.post(() -> {
                 if (g != gatt) return;
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                    if (Build.VERSION.SDK_INT >= 21) g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+                    g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);   // minSdk 24
                     // negotiate a large MTU first (Chrome on Android does the same), then discover services
                     boolean asked = g.requestMtu(517);
-                    main.postDelayed(this::afterMtu, asked ? 1500 : 200);
+                    main.removeCallbacks(mtuTask);
+                    mtuTask = this::afterMtu;
+                    main.postDelayed(mtuTask, asked ? 1500 : 200);
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                     boolean wasReady = ready;
                     if (connecting && status == 133 && retries < 1) {   // classic Android GATT_ERROR, retry once
                         retries++;
-                        main.removeCallbacks(connectTimeout);
+                        cancelTimers();
                         try { g.close(); } catch (Exception ignored) { }
                         gatt = null;
-                        main.postDelayed(this::start, 400);
+                        retryTask = this::start;
+                        main.postDelayed(retryTask, 400);
                         return;
                     }
                     if (connecting) {
@@ -567,6 +715,7 @@ public final class BleBridge {
         @Override
         public void onMtuChanged(BluetoothGatt g, int newMtu, int status) {
             main.post(() -> {
+                if (g != gatt) return;   // callback of a closed / previous connection
                 if (status == BluetoothGatt.GATT_SUCCESS) mtu = newMtu;
                 BleLog.i("MTU " + newMtu + " status " + status);
                 afterMtu();
@@ -575,6 +724,8 @@ public final class BleBridge {
 
         void afterMtu() {
             if (mtuDone || gatt == null || !connecting) return;
+            main.removeCallbacks(mtuTask);
+            mtuTask = null;
             mtuDone = true;
             if (!gatt.discoverServices()) failConnect("Service discovery failed to start.");
         }
@@ -602,8 +753,37 @@ public final class BleBridge {
         // ---- characteristic ops
         void enqueue(Op op) { queue.add(op); next(); }
 
+        /** true if this callback is the late answer of the timed-out op (then it is consumed) */
+        boolean consumeStale(BluetoothGattCharacteristic c) {
+            if (current != null || stale == null || stale.ch != c) return false;
+            BleLog.w("late callback of timed-out op " + stale.type + " ignored");
+            stale = null;
+            main.removeCallbacks(staleTask);
+            next();
+            return true;
+        }
+
+        /**
+         * The timed-out op never got its callback: Android keeps the GATT client "busy" until it does,
+         * so every further op would fail anyway. Drop the connection, the page reconnects (its normal
+         * gattserverdisconnected handling) - better than a half-dead link.
+         */
+        void gattStuck() {
+            BleLog.e("GATT stuck: no answer to a timed-out operation within " + STALE_WAIT_MS / 1000 + " s, disconnecting");
+            stale = null;
+            boolean wasReady = ready;
+            ready = false;
+            closeGatt();
+            if (wasReady) {
+                try { event("disconnected", new JSONObject().put("device", address)); } catch (Exception ignored) { }
+            }
+        }
+
         void next() {
             if (current != null || queue.isEmpty()) return;
+            // After a timeout no new op is started until the abandoned one has answered: a new op can
+            // never receive the old op's late callback (no time window that could be missed).
+            if (stale != null) return;   // continued by consumeStale(), or staleTask declares the link stuck
             if (gatt == null || !ready) { failAllOps("GATT Server is disconnected."); return; }
             current = queue.poll();
             final Op op = current;
@@ -611,7 +791,12 @@ public final class BleBridge {
                 if (current == op) {
                     current = null;
                     reject(op.jsId, "NetworkError", "GATT operation timed out.");
-                    next();
+                    BleLog.w("op " + op.type + " timed out");
+                    // The stack may still finish the abandoned request: its late callback is swallowed
+                    // (consumeStale) and only then the queue continues; see next() / gattStuck().
+                    stale = op;
+                    main.removeCallbacks(staleTask);
+                    main.postDelayed(staleTask, STALE_WAIT_MS);
                 }
             };
             main.postDelayed(op.timeout, OP_TIMEOUT_MS);
@@ -690,7 +875,10 @@ public final class BleBridge {
         @Override
         public void onCharacteristicRead(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value, int status) {
             final byte[] v = value == null ? null : value.clone();
-            main.post(() -> { if (current != null && current.ch == c) finish(current, status == BluetoothGatt.GATT_SUCCESS, v, "Read failed (status " + status + ")"); });
+            main.post(() -> {
+                if (consumeStale(c)) return;
+                if (current != null && current.ch == c) finish(current, status == BluetoothGatt.GATT_SUCCESS, v, "Read failed (status " + status + ")");
+            });
         }
 
         @SuppressWarnings("deprecation")
@@ -703,6 +891,7 @@ public final class BleBridge {
         @Override
         public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int status) {
             main.post(() -> {
+                if (consumeStale(c)) return;
                 Op op = current;
                 if (op == null || op.ch != c || op.type != Op.WRITE) return;
                 if (status == BluetoothGatt.GATT_SUCCESS && op.remaining > 0) {
@@ -718,6 +907,7 @@ public final class BleBridge {
         @Override
         public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {
             main.post(() -> {
+                if (consumeStale(d.getCharacteristic())) return;
                 Op op = current;
                 if (op == null || (op.type != Op.NOTIFY_ON && op.type != Op.NOTIFY_OFF)) return;
                 finish(op, status == BluetoothGatt.GATT_SUCCESS, null, "Descriptor write failed (status " + status + ")");
@@ -755,7 +945,11 @@ public final class BleBridge {
             return;
         }
         if (!act.hasBlePermissions()) {
-            reject(id, "SecurityError", t("缺少蓝牙权限", "Bluetooth permission missing."));
+            // e.g. MIUI revoked it after an update: ask again instead of failing for good
+            act.ensureBlePermissions(granted -> {
+                if (granted) connect(id, address);
+                else reject(id, "SecurityError", t("缺少蓝牙权限", "Bluetooth permission missing."));
+            });
             return;
         }
         Conn c = conns.get(address);
@@ -879,7 +1073,15 @@ public final class BleBridge {
         c.enqueue(op);
     }
 
+    /** drops everything that belongs to the current page: chooser, scan, GATT connections, queued ops */
     void close() {
+        int open = 0;
+        for (Conn c : conns.values()) if (c.ready || c.connecting) open++;
+        if (open > 0) BleLog.i("page closed: dropping " + open + " connection(s)");
+        if (chooser != null) {
+            try { chooser.dismiss(); } catch (Exception ignored) { }
+            chooser = null;
+        }
         stopScanEngine("close");
         for (Conn c : conns.values()) {
             c.ready = false;

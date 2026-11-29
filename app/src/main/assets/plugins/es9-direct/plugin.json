@@ -1,0 +1,21 @@
+{
+  "id": "es9-direct",
+  "name": "eSIM 直连下载",
+  "description": "下载 eSIM 和发送安装通知时，由 App 直接连接运营商的 SM-DP+ 服务器，不经过官方网站的代理；同时阻止网站在安装后把安装日志（含激活码、EID 和下载报文）上传到官方服务器。官方仍能看到的只有：登录、固件检查等与下载无关的请求。下载时会弹出提示。下载失败时请在 设置 → 蓝牙日志 →“eSIM 直连”查看记录（保存在手机上，重启也不丢），或关闭本插件改回官方代理。",
+  "version": "1.1.0",
+  "author": "BeeSIM Offline",
+  "order": 50,
+  "default_enabled": false,
+  "run_at": "document_start",
+  "compat": { "minWeb": "2.0.0" },
+  "js": ["main.js"],
+  "settings": [
+    { "key": "toast", "type": "bool", "label": "下载进度提示（错误和安全提示总会显示）", "default": true },
+    { "key": "block_logger", "type": "bool", "label": "阻止网站上传安装日志（含激活码、EID）", "default": true },
+    { "key": "tls", "type": "select", "label": "服务器证书校验", "default": "strict",
+      "options": [
+        { "value": "strict", "label": "标准（系统证书 + GSMA eSIM 根证书）" },
+        { "value": "relaxed", "label": "宽松：下一次下载不校验证书（激活码、EID 不再保密，下载结束后自动恢复标准）" }
+      ] }
+  ]
+}

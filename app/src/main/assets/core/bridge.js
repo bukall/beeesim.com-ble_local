@@ -10,9 +10,14 @@
   var N = window.BeeBLE;
   if (window.BeeApp) return;
   var boot = window.__BEE_BOOT__ || { plugins: [] };
+  // secret required by the native bridge; kept in this closure only (see LocalAssetServer.TOKEN)
+  var TOKEN = boot.token || '';
+  try { delete boot.token; } catch (e) { boot.token = undefined; }
 
   // ------------------------------------------------------------------ native channel
-  var seq = 0, pending = {}, nativeListeners = {};
+  // call ids start at a random offset for every page load, so a late native answer that belongs to a
+  // previous page (reload, language switch) can never resolve a call of the new page
+  var seq = Math.floor(Math.random() * 0x3fffffff), pending = {}, nativeListeners = {};
   function domErr(name, msg) {
     try { return new DOMException(msg, name); } catch (e) { var er = new Error(msg); er.name = name; return er; }
   }
@@ -21,7 +26,7 @@
       if (!N) return reject(domErr('NotSupportedError', 'native bridge unavailable'));
       var id = ++seq;
       pending[id] = { resolve: resolve, reject: reject };
-      try { N.invoke(id, method, JSON.stringify(args || [])); }
+      try { N.invoke(TOKEN, id, method, JSON.stringify(args || [])); }
       catch (e) { delete pending[id]; reject(e); }
     });
   }
@@ -100,18 +105,25 @@
   }
 
   // ------------------------------------------------------------------ wake lock
-  if (!('wakeLock' in navigator)) {
+  // Always the native implementation (FLAG_KEEP_SCREEN_ON): depending on the WebView version
+  // navigator.wakeLock is missing, or present but rejected by the embedder, and a firmware upgrade
+  // must never let the screen (and with it the BLE transfer) go to sleep.
+  // Several sentinels may be held at once: the screen stays on until the last one is released.
+  var wakeHeld = 0;
+  try {
     Object.defineProperty(navigator, 'wakeLock', {
       configurable: true,
       value: {
         request: function (type) {
           return call('keepScreenOn', [true]).then(function () {
+            wakeHeld++;
             var s = new EventTarget();
             s.type = type || 'screen'; s.released = false; s.onrelease = null;
             s.release = function () {
               if (s.released) return Promise.resolve();
               s.released = true;
-              return call('keepScreenOn', [false]).then(function () {
+              wakeHeld = Math.max(0, wakeHeld - 1);
+              return (wakeHeld ? Promise.resolve() : call('keepScreenOn', [false])).then(function () {
                 var ev = new Event('release'); s.dispatchEvent(ev);
                 if (typeof s.onrelease === 'function') s.onrelease(ev);
               });
@@ -121,11 +133,16 @@
         }
       }
     });
-  }
+  } catch (e) { console.error('[BeeApp] wakeLock polyfill failed', e); }
 
   // ------------------------------------------------------------------ clipboard (native, no permission prompt)
   var nativeWrite = function (t) { return call('copyText', [String(t)]).then(function () {}); };
-  var nativeRead = function () { return call('readText', []); };
+  // like Chrome, reading needs a user gesture (paste button...): no silent clipboard reads
+  var nativeRead = function () {
+    var ua = navigator.userActivation;
+    if (ua && !ua.isActive) return Promise.reject(domErr('NotAllowedError', 'Read permission denied.'));
+    return call('readText', []);
+  };
   if (navigator.clipboard) {
     try {
       Object.defineProperty(navigator.clipboard, 'writeText', { value: nativeWrite, configurable: true });
@@ -147,7 +164,11 @@
         fr.onerror = function () { reject(fr.error); };
         fr.readAsDataURL(blob);
       });
-    }).catch(function (e) { console.error('download failed', e); });
+    }).catch(function (e) {
+      console.error('download failed', e);
+      // tell the user (native toast; the site itself shows nothing when a download fails)
+      call('toast', [(lang() === 'zh-CN' ? '下载失败：' : 'Download failed: ') + ((e && e.message) || e)]).catch(function () {});
+    });
   }
   window.__beeBLE.saveUrl = saveUrl;
   function isLocalDownload(a) {
@@ -183,8 +204,18 @@
     return true;
   }
 
+  // ------------------------------------------------------------------ language (same rule as the site's i18n)
+  function lang() {
+    var l = null;
+    try { l = localStorage.getItem('lang'); } catch (e) { }
+    if (!l) l = navigator.language || 'en';
+    return /^zh/i.test(l) ? 'zh-CN' : 'en';
+  }
+
   // ------------------------------------------------------------------ public API
   window.BeeApp = {
+    lang: lang,
+    zh: function () { return lang() === 'zh-CN'; },
     pushBack: pushBack,
     handleBack: handleBack,
     boot: boot,

@@ -28,13 +28,17 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application
-        android:allowBackup="true"
+        android:name=".App"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false"
         android:enableOnBackInvokedCallback="true"
+        tools:targetApi="33"
         android:hardwareAccelerated="true">
 
         <activity
@@ -50,11 +54,20 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- exported only in debug builds (adb tests use am start -n), see app/build.gradle; launcher
+             shortcuts start it as this app and do not need it. The only input (extra "page") is whitelisted.
+             excludeFromRecents: the shortcut's own task does not show up as a second app in Recents.
+             taskAffinity="": launcher shortcuts always start this activity with NEW_TASK|CLEAR_TASK.
+             Its own (empty) affinity makes CLEAR_TASK clear only the shortcut's task, so a running
+             MainActivity (and its Bluetooth connection) survives. Opened from the app it still joins
+             the app's task (no NEW_TASK flag). -->
         <activity
             android:name=".SettingsActivity"
-            android:exported="true"
+            android:exported="${settingsExported}"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
             android:label="@string/settings"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|layoutDirection"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection"
             android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

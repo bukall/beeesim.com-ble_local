@@ -37,6 +37,7 @@ final class PluginManager {
         String versionBase;   // version-local, relative to version root
     }
 
+    @android.annotation.SuppressLint("StaticFieldLeak")   // holds the APPLICATION context only (see get())
     private static PluginManager inst;
     private final VersionManager vm;
     private final Context ctx;
@@ -53,10 +54,13 @@ final class PluginManager {
         sp = c.getSharedPreferences("plugins", Context.MODE_PRIVATE);
     }
 
-    private Plugin parse(JSONObject m, VersionManager.Version v) {
+    private Plugin parse(JSONObject m, VersionManager.Version v, String dirName) {
         Plugin p = new Plugin();
         p.manifest = m;
-        p.id = m.optString("id");
+        // the id must match the directory: files are served from /__plugins__/<id>/ = <dir>/
+        p.id = dirName;
+        if (!m.optString("id", dirName).equals(dirName))
+            android.util.Log.w("BeePlugins", "plugin.json id '" + m.optString("id") + "' != directory '" + dirName + "', using the directory");
         p.name = m.optString("name", p.id);
         p.description = m.optString("description", "");
         p.version = m.optString("version", "1.0.0");
@@ -91,28 +95,42 @@ final class PluginManager {
         return true;
     }
 
+    // built-in manifests are part of the APK: parsed once ([base, manifest] pairs)
+    private List<Object[]> builtinManifests;
+
+    private synchronized List<Object[]> builtinManifests() {
+        if (builtinManifests == null) {
+            List<Object[]> l = new ArrayList<>();
+            for (String id : vm.assetChildren("plugins")) {
+                String base = "plugins/" + id;
+                if (!vm.assetExists(base + "/plugin.json")) continue;
+                try { l.add(new Object[]{base, new JSONObject(VersionManager.readString(ctx.getAssets().open(base + "/plugin.json")))}); }
+                catch (Exception e) { android.util.Log.w("BeePlugins", "bad manifest " + base + "/plugin.json: " + e); }
+            }
+            builtinManifests = l;
+        }
+        return builtinManifests;
+    }
+
     List<Plugin> list(VersionManager.Version v) {
         Map<String, Plugin> map = new LinkedHashMap<>();
-        for (String id : vm.assetChildren("plugins")) {
-            String base = "plugins/" + id;
-            if (!vm.assetExists(base + "/plugin.json")) continue;
-            try {
-                Plugin p = parse(new JSONObject(VersionManager.readString(ctx.getAssets().open(base + "/plugin.json"))), v);
-                p.assetBase = base;
-                p.origin = "builtin";
-                map.put(p.id, p);
-            } catch (Exception ignored) { }
+        for (Object[] bm : builtinManifests()) {
+            String base = (String) bm[0];
+            Plugin p = parse((JSONObject) bm[1], v, base.substring(base.lastIndexOf('/') + 1));
+            p.assetBase = (String) bm[0];
+            p.origin = "builtin";
+            map.put(p.id, p);
         }
         if (v != null) {
             for (String id : vm.children(v, "plugins")) {
                 String base = "plugins/" + id;
                 if (!vm.exists(v, base + "/plugin.json")) continue;
                 try {
-                    Plugin p = parse(new JSONObject(VersionManager.readString(vm.open(v, base + "/plugin.json"))), v);
+                    Plugin p = parse(new JSONObject(VersionManager.readString(vm.open(v, base + "/plugin.json"))), v, id);
                     p.versionBase = base;
                     p.origin = "version";
                     map.put(p.id, p);
-                } catch (Exception ignored) { }
+                } catch (Exception e) { android.util.Log.w("BeePlugins", "bad manifest " + v.id + "/" + base + "/plugin.json: " + e); }
             }
         }
         List<Plugin> out = new ArrayList<>(map.values());
@@ -130,6 +148,7 @@ final class PluginManager {
     boolean isEnabled(VersionManager.Version v, Plugin p) {
         if (!p.compatible) return false;
         if (p.required) return true;
+        if (v == null) return p.defaultEnabled;
         return sp.getBoolean(key(v.id, p.id, "enabled"), p.defaultEnabled);
     }
 
@@ -140,6 +159,7 @@ final class PluginManager {
 
     JSONObject settings(VersionManager.Version v, Plugin p) {
         JSONObject out = new JSONObject();
+        if (v == null) return out;   // same guard as isEnabled()/theme(): no version -> defaults only, never NPE
         try {
             for (int i = 0; i < p.settingsSchema.length(); i++) {
                 JSONObject s = p.settingsSchema.optJSONObject(i);
@@ -155,7 +175,8 @@ final class PluginManager {
         return out;
     }
 
-    void setSetting(String vid, String pid, String k, Object value, boolean dirty) {
+    /** synchronized: the page (JavaBridge thread) and the settings screen may write the same plugin */
+    synchronized void setSetting(String vid, String pid, String k, Object value, boolean dirty) {
         try {
             String stored = sp.getString(key(vid, pid, "settings"), null);
             JSONObject o = stored == null ? new JSONObject() : new JSONObject(stored);
@@ -219,16 +240,18 @@ final class PluginManager {
     }
 
     /** effective UI theme: "oled" | "dark" | "light" – driven by the dark-mode plugin of the active version */
-    String theme() {
-        VersionManager.Version v = vm.active();
+    String theme() { return theme(vm.active()); }
+
+    String theme(VersionManager.Version v) {
         if (v == null) return "light";
         Plugin p = find(v, "dark-mode");
         if (p == null || !isEnabled(v, p)) return "light";
-        String mode = settings(v, p).optString("mode", "oled");
+        JSONObject s = settings(v, p);
+        String mode = s.optString("mode", "oled");
         if ("system".equals(mode)) {
             boolean night = (ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                     == Configuration.UI_MODE_NIGHT_YES;
-            return night ? (settings(v, p).optBoolean("system_oled", true) ? "oled" : "dark") : "light";
+            return night ? (s.optBoolean("system_oled", true) ? "oled" : "dark") : "light";
         }
         return mode.equals("dark") || mode.equals("light") ? mode : "oled";
     }

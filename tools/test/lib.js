@@ -15,29 +15,56 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+// With several phones attached, ADB_SERIAL (or the first device) is used for every command.
+let serial = process.env.ADB_SERIAL || null;
+function withSerial(args) {
+  if (args[0] === 'devices') return args;
+  if (!serial) {
+    const l = execFileSync(ADB, ['devices'], { encoding: 'utf8' }).split('\n').slice(1).filter(x => /\tdevice\s*$/.test(x));
+    if (l.length) serial = l[0].split('\t')[0];
+  }
+  return serial ? ['-s', serial, ...args] : args;
+}
+/** returns stdout (+stderr on failure). Failures of non-shell commands are reported, not swallowed. */
 function adb(...args) {
   try {
-    return execFileSync(ADB, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }).trim();
+    return execFileSync(ADB, withSerial(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }).trim();
   } catch (e) {
-    return ((e.stdout || '') + (e.stderr || '')).trim();
+    const out = ((e.stdout || '') + (e.stderr || '')).trim();
+    // "shell" exit codes are often meaningful (grep / pidof found nothing): only warn for adb itself
+    if (args[0] !== 'shell') console.warn(`  [adb ${args.slice(0, 2).join(' ')}] failed: ${out.split('\n')[0]}`);
+    return out;
   }
 }
 function adbBin(...args) {
-  return execFileSync(ADB, args, { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
+  return execFileSync(ADB, withSerial(args), { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
 }
 const shell = (cmd) => adb('shell', cmd);
 
 // ------------------------------------------------------------------ device state
 function device() {
-  const list = adb('devices').split('\n').slice(1).filter(l => /\tdevice\s*$/.test(l));
+  const list = adb('devices').split('\n').slice(1).filter(l => /\tdevice\s*$/.test(l)).map(l => l.split('\t')[0]);
   if (!list.length) throw new Error('no adb device connected');
-  return list[0].split('\t')[0];
+  if (serial && !list.includes(serial)) throw new Error('ADB_SERIAL ' + serial + ' not connected (' + list.join(', ') + ')');
+  if (!serial) serial = list[0];
+  if (list.length > 1) console.log('  several devices attached, using ' + serial + ' (set ADB_SERIAL to choose)');
+  return serial;
 }
+let savedStayOn = null;   // user's "stay awake while charging" value before the first wakeAndUnlock
 function wakeAndUnlock() {
   shell('input keyevent KEYCODE_WAKEUP');
-  shell('svc power stayon usb');          // keep the screen on while plugged in
+  if (savedStayOn === null) {
+    const v = shell('settings get global stay_on_while_plugged_in').trim();
+    savedStayOn = /^\d+$/.test(v) ? v : '0';
+  }
+  shell('svc power stayon usb');          // keep the screen on while plugged in (undone by restoreScreen)
   shell('wm dismiss-keyguard');
   return !/isKeyguardShowing=true/.test(shell('dumpsys window | grep isKeyguardShowing'));
+}
+/** undoes wakeAndUnlock's "stay awake while charging" so the phone behaves normally after a run */
+function restoreScreen() {
+  if (!hasDevice() || savedStayOn === null) return;
+  shell('settings put global stay_on_while_plugged_in ' + savedStayOn);   // exactly the user's previous value
 }
 /** test runs need the runtime permissions; a pending system permission dialog would block everything */
 function grantPermissions() {
@@ -51,8 +78,17 @@ function startMain({ fresh = false } = {}) {
   if (fresh) shell('am force-stop ' + PKG);
   shell('am start -n ' + MAIN);
 }
-function startSettings(page) {
-  shell('am start -n ' + SETTINGS + (page ? ' --es page ' + page : ''));
+/** flags: e.g. 0x10008000 = NEW_TASK|CLEAR_TASK, what the launcher uses for static shortcuts */
+function startSettings(page, flags) {
+  shell('am start' + (flags ? ' -f ' + flags : '') + ' -n ' + SETTINGS + (page ? ' --es page ' + page : ''));
+}
+/** colour of one screen pixel (device pixels), read from a raw screencap: {r, g, b} */
+function pixel(x, y) {
+  const buf = adbBin('exec-out', 'screencap');
+  const w = buf.readUInt32LE(0), h = buf.readUInt32LE(4);
+  const header = buf.length - w * h * 4;           // 12 or 16 bytes depending on the Android version
+  const o = header + (Math.round(y) * w + Math.round(x)) * 4;
+  return { r: buf[o], g: buf[o + 1], b: buf[o + 2], w, h };
 }
 function topActivity() {
   const m = shell('dumpsys activity activities | grep -m1 -E "topResumedActivity|ResumedActivity"').match(/(\S+\/\S+)\s/);
@@ -70,15 +106,24 @@ function screenshot(name) {
   fs.writeFileSync(file, adbBin('exec-out', 'screencap', '-p'));
   return file;
 }
+/** true when an adb device is attached (logcat would otherwise block forever "waiting for device") */
+function hasDevice() { return /\tdevice\s*$/m.test(adb('devices')); }
 function logcat(tags = ['BeeSIM', 'BeeBLE', 'BeeSync', 'BeeShell', 'AndroidRuntime']) {
+  if (!hasDevice()) return '';
   return adb('logcat', '-d', '-v', 'time', '-s', ...tags.map(t => t + ':*'));
 }
-function clearLog() { adb('logcat', '-c'); }
+function clearLog() { if (hasDevice()) adb('logcat', '-c'); }
 /** current Wi-Fi / mobile-data switches, so a test can restore exactly what the user had */
+// Reads the user's SWITCHES, not the current connections: while Wi-Fi is connected Android usually keeps
+// no cellular network up, so "is there a cellular NetworkAgent" would wrongly report data as off and the
+// restore step would then switch the user's mobile data off. Unknown values count as ON (restoring
+// something that was off is harmless, switching off what was on is not).
 function networkState() {
+  const wifiOn = shell('settings get global wifi_on').trim();
+  const dataOn = shell('settings get global mobile_data').trim();
   return {
-    wifi: /Wifi is enabled/.test(shell('cmd wifi status 2>/dev/null | head -1')),
-    data: /MOBILE|CELLULAR/.test(shell('dumpsys connectivity | grep -E "^  NetworkAgentInfo.*(MOBILE|CELLULAR).*INTERNET" | head -1'))
+    wifi: /^[0-9]+$/.test(wifiOn) ? wifiOn !== '0' : /Wifi is enabled/.test(shell('cmd wifi status 2>/dev/null | head -1')),
+    data: /^[0-9]+$/.test(dataOn) ? dataOn !== '0' : true
   };
 }
 /** Wi-Fi + mobile data on/off (or restore a saved state). Always restore in a finally block! */
@@ -110,15 +155,17 @@ async function page(match, { timeout = 15000 } = {}) {
       if (!p) throw new Error('app not running');
       const port = ++portSeq;
       adb('forward', 'tcp:' + port, 'localabstract:webview_devtools_remote_' + p);
-      const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-      const target = list.filter(x => x.type === 'page' && x.url.includes(match)).pop();
-      if (!target) throw new Error('no page matching ' + match + ' in ' + JSON.stringify(list.map(x => x.url)));
-      return await connect(target.webSocketDebuggerUrl, target.url);
+      try {
+        const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+        const target = list.filter(x => x.type === 'page' && x.url.includes(match)).pop();
+        if (!target) throw new Error('no page matching ' + match + ' in ' + JSON.stringify(list.map(x => x.url)));
+        return await connect(target.webSocketDebuggerUrl, target.url, port);
+      } catch (e) { adb('forward', '--remove', 'tcp:' + port); throw e; }   // no leaked forwards
     } catch (e) { lastErr = e; await sleep(600); }
   }
   throw lastErr;
 }
-async function connect(wsUrl, url) {
+async function connect(wsUrl, url, port) {
   const ws = new WebSocket(wsUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = () => j(new Error('ws error')); });
   let id = 0;
@@ -127,7 +174,16 @@ async function connect(wsUrl, url) {
     const d = JSON.parse(m.data);
     if (d.id && pend[d.id]) { pend[d.id](d); delete pend[d.id]; } else listeners.forEach(f => f(d));
   };
-  const send = (method, params = {}) => new Promise(r => { const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+  // every DevTools call has a timeout: a closed page / dropped socket must fail the step, not hang the run
+  const send = (method, params = {}, timeout = 60000) => new Promise((r, j) => {
+    // a closed socket would silently drop the message: fail at once instead of waiting for the timeout
+    if (ws.readyState !== 1) return j(new Error('DevTools socket closed: ' + method));
+    const i = ++id;
+    const t = setTimeout(() => { delete pend[i]; j(new Error('CDP timeout: ' + method)); }, timeout);
+    pend[i] = (d) => { clearTimeout(t); r(d); };
+    try { ws.send(JSON.stringify({ id: i, method, params })); } catch (e) { clearTimeout(t); delete pend[i]; j(e); }
+  });
+  ws.onclose = () => { Object.keys(pend).forEach(k => { const f = pend[k]; delete pend[k]; f({ result: { exceptionDetails: { text: 'DevTools socket closed' } } }); }); };
   const ev = async (expr) => {
     const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true });
     if (r.result.exceptionDetails) throw new Error('JS: ' + (r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text));
@@ -150,7 +206,7 @@ async function connect(wsUrl, url) {
     const dpr = await ev('devicePixelRatio');
     tapPx(x * dpr, (offsetTopPx == null ? statusBarPx() : offsetTopPx) + y * dpr);
   };
-  return { ws, send, ev, waitFor, shot, tapCss, on: (f) => listeners.push(f), url, close: () => { try { ws.close(); } catch (e) { } } };
+  return { ws, send, ev, waitFor, shot, tapCss, on: (f) => listeners.push(f), url, close: () => { try { ws.close(); } catch (e) { } if (port) adb('forward', '--remove', 'tcp:' + port); } };
 }
 
 // ------------------------------------------------------------------ reporting
@@ -189,10 +245,10 @@ function standalone(mod, name, fn) {
   device();
   if (!wakeAndUnlock()) console.log('WARNING: screen is locked – unlock the phone');
   if (!grantPermissions()) console.log('WARNING: Bluetooth permissions missing');
-  runSuite(name, fn).then(r => process.exit(r.pass === r.total ? 0 : 1));
+  runSuite(name, fn).then(r => { restoreScreen(); process.exit(r.total > 0 && r.pass === r.total ? 0 : 1); });   // 0 checks is not a pass (same as run.js)
 }
 
 module.exports = {
-  ROOT, ADB, PKG, OUT, sleep, adb, shell, device, wakeAndUnlock, grantPermissions, pid, startMain, startSettings, topActivity,
+  ROOT, ADB, PKG, OUT, sleep, adb, shell, device, hasDevice, wakeAndUnlock, restoreScreen, pixel, grantPermissions, pid, startMain, startSettings, topActivity,
   statusBarPx, tapPx, swipePx, back, screenshot, logcat, clearLog, network, networkState, online, waitOnline, page, Suite, runSuite, standalone
 };

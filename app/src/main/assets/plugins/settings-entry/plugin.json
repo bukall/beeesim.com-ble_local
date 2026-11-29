@@ -7,6 +7,7 @@
   "order": 30,
   "default_enabled": true,
   "run_at": "document_start",
+  "compat": { "minWeb": "2.0.0" },
   "js": ["main.js"],
   "settings": [
     { "key": "opacity", "type": "number", "label": "悬浮按钮不透明度（%）", "default": 85, "min": 30, "max": 100, "step": 5 },

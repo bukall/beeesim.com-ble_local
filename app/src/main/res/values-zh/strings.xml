@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BeeSIM</string>
+    <string name="settings">设置</string>
+    <string name="settings_long">BeeSIM 设置</string>
+    <string name="ble_log">蓝牙日志</string>
+</resources>

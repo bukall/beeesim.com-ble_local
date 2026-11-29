@@ -32,9 +32,11 @@
     if (NAMES.hasOwnProperty(s)) return canonical(NAMES[s]);
     throw new TypeError('Invalid Service name: \'' + u + '\'.');
   }
-  // services that Chrome never exposes to web pages (Web Bluetooth GATT blocklist)
-  var BLOCKED = [0x1800, 0x1801, 0x1812, 0x00060000, 0xfffd, 0xfde2].map(canonical);
+  // Web Bluetooth GATT blocklist (WebBluetoothCG/registries gatt_blocklist.txt, same as Chrome)
+  var BLOCKED = [0x1812, 0x00060000, 0xfffd, 0xfff9, 0xfde2].map(canonical);
   BLOCKED.push('00001530-1212-efde-1523-785feabcd123', 'f000ffc0-0451-4000-b000-000000000000');
+  var BLOCKED_CHARS = [0x2a03, 0x2a25].map(canonical);            // "exclude"
+  var BLOCKED_CHAR_WRITES = [0x2a02].map(canonical);              // "exclude-writes"
 
   // ---------------------------------------------------------------- bytes helpers
   function toBytes(v) {
@@ -52,11 +54,28 @@
     for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
     return new DataView(u.buffer);
   }
+  // Like Chrome, characteristic / server events bubble characteristic -> service -> device -> bluetooth;
+  // listeners always see the original object as event.target.
+  function parentOf(t) {
+    if (t instanceof BluetoothRemoteGATTCharacteristic) return t.service;
+    if (t instanceof BluetoothRemoteGATTService) return t.device;
+    if (t instanceof BluetoothDevice) return bluetooth;
+    return null;
+  }
+  // (one Event per level, because these objects are not DOM nodes; stopPropagation() /
+  //  stopImmediatePropagation() on any level still ends the bubbling like in Chrome)
   function fire(target, type) {
-    var ev = new Event(type, { bubbles: true });
-    target.dispatchEvent(ev);
-    var h = target['on' + type];
-    if (typeof h === 'function') { try { h.call(target, ev); } catch (e) { console.error(e); } }
+    var stopped = false;
+    for (var cur = target; cur && !stopped; cur = parentOf(cur)) {
+      var ev = new Event(type, { bubbles: true, cancelable: false });
+      if (cur !== target) { try { Object.defineProperty(ev, 'target', { value: target }); } catch (e) { } }
+      var sp = ev.stopPropagation, sip = ev.stopImmediatePropagation, immediate = false;
+      ev.stopPropagation = function () { stopped = true; return sp.call(ev); };
+      ev.stopImmediatePropagation = function () { stopped = immediate = true; return sip.call(ev); };
+      if (typeof cur.dispatchEvent === 'function') cur.dispatchEvent(ev);
+      var h = cur['on' + type];
+      if (!immediate && typeof h === 'function') { try { h.call(cur, ev); } catch (e) { console.error(e); } }
+    }
   }
 
   // ---------------------------------------------------------------- classes
@@ -120,7 +139,10 @@
     });
   };
   BluetoothRemoteGATTServer.prototype.getPrimaryServices = function (service) {
-    var want = service === undefined ? null : uuid(service);
+    var want;
+    try { want = service === undefined ? null : uuid(service); } catch (e) { return Promise.reject(e); }
+    if (want && BLOCKED.indexOf(want) >= 0)
+      return Promise.reject(domErr('SecurityError', 'getPrimaryService(s) called with a blocklisted UUID.'));
     if (want && !this.device._allowed[want])
       return Promise.reject(domErr('SecurityError', 'Origin is not allowed to access the service. Tip: Add the service UUID to \'optionalServices\' in requestDevice() options.'));
     return this._services().then(function (all) {
@@ -134,14 +156,18 @@
   };
 
   function BluetoothRemoteGATTService(device, info) {
+    this._et = new EventTarget();   // services take part in event bubbling (see fire())
     this.device = device; this.uuid = info.uuid; this.isPrimary = !!info.isPrimary; this._inst = info.instance; this._chars = null;
   }
+  ['addEventListener', 'removeEventListener', 'dispatchEvent'].forEach(function (m) {
+    BluetoothRemoteGATTService.prototype[m] = function () { return this._et[m].apply(this._et, arguments); };
+  });
   BluetoothRemoteGATTService.prototype._characteristics = function () {
     var self = this;
     if (!this.device.gatt.connected) return Promise.reject(domErr('NetworkError', 'GATT Server is disconnected.'));
     if (this._chars) return Promise.resolve(this._chars);
     return call('getCharacteristics', [this.device.id, this.uuid, this._inst]).then(function (list) {
-      self._chars = list.map(function (c) {
+      self._chars = list.filter(function (c) { return BLOCKED_CHARS.indexOf(c.uuid) < 0; }).map(function (c) {
         var key = self.device.id + '|' + self.uuid + '|' + self._inst + '|' + c.uuid + '|' + c.instance;
         var ch = chars[key] || new BluetoothRemoteGATTCharacteristic(self, c);
         chars[key] = ch;
@@ -151,7 +177,11 @@
     });
   };
   BluetoothRemoteGATTService.prototype.getCharacteristics = function (characteristic) {
-    var want = characteristic === undefined ? null : uuid(characteristic);
+    // like Chrome: an invalid UUID is a rejected promise, not a synchronous throw
+    var want;
+    try { want = characteristic === undefined ? null : uuid(characteristic); } catch (e) { return Promise.reject(e); }
+    if (want && BLOCKED_CHARS.indexOf(want) >= 0)   // Chrome: SecurityError, not NotFoundError
+      return Promise.reject(domErr('SecurityError', 'getCharacteristic(s) called with blocklisted UUID.'));
     return this._characteristics().then(function (all) {
       var r = all.filter(function (c) { return !want || c.uuid === want; });
       if (!r.length) throw domErr('NotFoundError', 'No Characteristics matching UUID found in Service.');
@@ -180,13 +210,20 @@
   CP.readValue = function () {
     var self = this;
     try { this._check(); } catch (e) { return Promise.reject(e); }
+    if (!this.properties.read)
+      return Promise.reject(domErr('NotSupportedError', 'GATT operation not permitted.'));
     return call('read', this._args()).then(function (v) {
       self.value = dv(v); fire(self, 'characteristicvaluechanged'); return self.value;
     }, function (e) { throw domErr(e.name || 'NetworkError', e.message); });
   };
   CP._write = function (value, mode) {
     try { this._check(); var bytes = toBytes(value); } catch (e) { return Promise.reject(e); }
+    var canWrite = mode === 'response' ? this.properties.write
+      : mode === 'noresponse' ? this.properties.writeWithoutResponse
+      : this.properties.write || this.properties.writeWithoutResponse;   // 'auto' (deprecated writeValue())
+    if (!canWrite) return Promise.reject(domErr('NotSupportedError', 'GATT operation not permitted.'));
     if (bytes.length > 512) return Promise.reject(domErr('InvalidModificationError', 'Value can\'t exceed 512 bytes.'));
+    if (BLOCKED_CHAR_WRITES.indexOf(this.uuid) >= 0) return Promise.reject(domErr('SecurityError', 'writeValue() called on blocklisted object.'));
     var self = this, copy = new Uint8Array(bytes);
     return call('write', this._args().concat([b64(copy), mode])).then(function () {
       self.value = new DataView(copy.buffer);
@@ -216,9 +253,20 @@
   function normalizeOptions(o) {
     o = o || {};
     var out = { acceptAllDevices: !!o.acceptAllDevices, filters: [], optionalServices: [] };
-    if (!out.acceptAllDevices && !(o.filters && o.filters.length))
+    var hasFilters = !!(o.filters && o.filters.length);
+    if (out.acceptAllDevices === hasFilters)   // exactly one of the two (spec)
       throw new TypeError('Failed to execute \'requestDevice\' on \'Bluetooth\': Either \'filters\' should be present or \'acceptAllDevices\' should be true, but not both.');
+    if (o.exclusionFilters !== undefined) {
+      // spec: exclusionFilters need filters and must not be empty (TypeError); non-empty ones are not implemented
+      if (!hasFilters || !Array.isArray(o.exclusionFilters) || !o.exclusionFilters.length)
+        throw new TypeError('Failed to execute \'requestDevice\' on \'Bluetooth\': \'exclusionFilters\' must contain at least one filter and requires \'filters\'.');
+      throw domErr('NotSupportedError', 'exclusionFilters are not supported by this app.');
+    }
     (o.filters || []).forEach(function (f) {
+      // not implemented natively: refuse instead of silently matching every device
+      if (f.manufacturerData || f.serviceData) throw domErr('NotSupportedError', 'manufacturerData / serviceData filters are not supported by this app.');
+      if (f.name === undefined && f.namePrefix === undefined && !(f.services && f.services.length))
+        throw new TypeError('Failed to execute \'requestDevice\' on \'Bluetooth\': A filter must restrict the devices in some way.');
       var nf = {};
       if (f.name !== undefined) nf.name = String(f.name);
       if (f.namePrefix !== undefined) nf.namePrefix = String(f.namePrefix);

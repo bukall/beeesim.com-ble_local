@@ -1,3 +1,10 @@
+// Aliyun mirrors are only a fallback after google()/mavenCentral() (Gradle tries repositories in order).
+// Every artifact is checked against gradle/verification-metadata.xml (sha256), so a mirror cannot
+// swap a file unnoticed. After changing dependencies / AGP, regenerate it from a CLEAN build that runs
+// every task type (otherwise e.g. aapt2 or lint jars are missing):
+//   gradlew clean --write-verification-metadata sha256 assembleDebug assembleRelease testDebugUnitTest testReleaseUnitTest lintDebug lintRelease
+// then re-add the aapt2 jars of the other OSes by hand (AGP only resolves the current OS; see the
+// comment in gradle/verification-metadata.xml).
 pluginManagement {
     repositories {
         google()

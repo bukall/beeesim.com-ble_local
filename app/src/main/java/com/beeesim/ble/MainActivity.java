@@ -11,7 +11,6 @@ import android.content.ContentValues;
 import android.content.SharedPreferences;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -69,8 +68,10 @@ public class MainActivity extends Activity {
     private View statusBg, navBg;
     private LocalAssetServer server;
     private BleBridge ble;
-    private volatile String currentHost = LocalAssetServer.HOST;
+    // origin of the document currently shown: the native bridge only answers https://beeesim.com
+    private volatile boolean trustedPage = true;
     private long lastBack;
+    private static long lastRendererGone;
     private SharedPreferences prefs;
 
     private ValueCallback<Uri[]> fileCallback;
@@ -78,6 +79,15 @@ public class MainActivity extends Activity {
     private final List<BoolCallback> blePermCallbacks = new ArrayList<>();
     private final List<BoolCallback> btEnableCallbacks = new ArrayList<>();
     private final boolean zh = Locale.getDefault().getLanguage().startsWith("zh");
+
+    private final android.content.BroadcastReceiver btState = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            int s = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+            if (ble == null || (s != BluetoothAdapter.STATE_ON && s != BluetoothAdapter.STATE_OFF)) return;
+            try { ble.event("availability", new org.json.JSONObject().put("value", s == BluetoothAdapter.STATE_ON)); }
+            catch (Exception ignored) { }
+        }
+    };
 
     private String t(String zhText, String en) { return zh ? zhText : en; }
 
@@ -87,10 +97,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("app", MODE_PRIVATE);
         prefs.edit().putBoolean("dirty", false).apply();
-        BleBridge.logData = prefs.getBoolean("log_data", true);
-        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0 || prefs.getBoolean("web_debug", false)) {
-            WebView.setWebContentsDebuggingEnabled(true);   // chrome://inspect
-        }
+        // log / debugging switches: App.init (Application.onCreate)
+        // before anything reads the active version (window theme, asset server)
+        String adopted = VersionManager.get(this).adoptNewBundled();
+        if (adopted != null) Toast.makeText(this, adopted, Toast.LENGTH_LONG).show();
         buildLayout();
         applyWindowTheme();
 
@@ -124,6 +134,11 @@ public class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
+        // Bluetooth switched on/off -> navigator.bluetooth 'availabilitychanged'
+        android.content.IntentFilter f = new android.content.IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
+        // protected system broadcast, sent by the Bluetooth process (another uid): must be EXPORTED
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(btState, f, Context.RECEIVER_EXPORTED);
+        else registerReceiver(btState, f);
 
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(START_URL);
@@ -134,7 +149,6 @@ public class MainActivity extends Activity {
     private void buildLayout() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
         statusBg = new View(this);
         statusBg.setBackgroundColor(Color.parseColor("#51a2ff"));
         webView = new WebView(this);
@@ -200,7 +214,12 @@ public class MainActivity extends Activity {
         });
     }
 
-    boolean isTrustedPage() { return LocalAssetServer.isAppHost(currentHost); }
+    boolean isTrustedPage() { return trustedPage; }
+
+    private static boolean isTrustedUrl(String url) {
+        Uri u = Uri.parse(url);
+        return "https".equalsIgnoreCase(u.getScheme()) && LocalAssetServer.isAppHost(u.getHost());
+    }
 
     // ------------------------------------------------------------------ back navigation
     private void handleBack() {
@@ -222,7 +241,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ helpers used by the bridge / plugins
     VersionManager.Version currentVersion() { return server == null ? null : server.version(); }
 
-    boolean isDarkTheme() { return !"light".equals(PluginManager.get(this).theme()); }
+    boolean isDarkTheme() { return !"light".equals(PluginManager.get(this).theme(currentVersion())); }
 
     void toast(String msg) { runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()); }
 
@@ -236,14 +255,21 @@ public class MainActivity extends Activity {
 
     /** window background behind the WebView, avoids white flashes in dark themes */
     void applyWindowTheme() {
-        String t = PluginManager.get(this).theme();
+        // theme of the version this page is running (Settings may have switched the active one already)
+        String t = PluginManager.get(this).theme(server != null ? currentVersion() : VersionManager.get(this).active());
         int bg = "oled".equals(t) ? Color.BLACK : "dark".equals(t) ? 0xFF141416 : Color.WHITE;
         getWindow().getDecorView().setBackgroundColor(bg);
+        App.rememberSplash(this, t);   // next cold start: splash in the same brightness (Android 13+)
         if (webView != null) webView.setBackgroundColor(bg);
         if (!"light".equals(t)) {
             statusBg.setBackgroundColor(bg);
             navBg.setBackgroundColor(bg);
             setBarIcons(false, false);
+        } else {
+            // back to light (e.g. dark-mode plugin switched off): undo the dark navigation bar; the
+            // status bar follows the page's theme-color, which the page pushes again when it loads
+            navBg.setBackgroundColor(Color.WHITE);
+            setBarIcons(null, true);
         }
     }
 
@@ -277,18 +303,24 @@ public class MainActivity extends Activity {
 
     void setSystemBars(String status, String nav) {
         runOnUiThread(() -> {
+            // status and nav are applied independently: an invalid value for one must not block the other
             try {
                 if (status != null && !status.isEmpty()) {
                     int c = Color.parseColor(status.trim());
                     statusBg.setBackgroundColor(c);
                     setBarIcons(isLight(c), null);
                 }
+            } catch (Exception e) { Log.w(TAG, "bad status bar color " + status); }
+            try {
                 if (nav != null && !nav.isEmpty()) {
                     int c = Color.parseColor(nav.trim());
                     navBg.setBackgroundColor(c);
                     setBarIcons(null, isLight(c));
                 }
-            } catch (Exception ignored) { }
+            } catch (Exception e) { Log.w(TAG, "bad navigation bar color " + nav); }
+            // debug builds: what was applied (the test suite checks this; phones with gesture navigation
+            // and no bottom inset show no navigation bar area, so it cannot be checked on screen)
+            if (BleLog.mirror) Log.d(TAG, "system bars status=" + status + " nav=" + nav);
         });
     }
 
@@ -302,6 +334,9 @@ public class MainActivity extends Activity {
         applyWindowTheme();
     }
 
+    /** Android 12 and below. On 13+ (incl. 16's predictive back gesture) the OnBackInvokedCallback
+     *  registered in onCreate handles back (enableOnBackInvokedCallback="true"), not this method. */
+    @SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() { handleBack(); }
@@ -324,23 +359,61 @@ public class MainActivity extends Activity {
                     && (path.equals("/ble") || path.startsWith("/ble/"))) {
                 return false;   // stay inside the app
             }
-            openExternal(u);
+            if (!request.isForMainFrame()) {
+                // a sub-frame (iframe) may not take the user to another app (payment/map iframes
+                // embed third-party content we don't want silently launching intents); but ordinary
+                // http(s) navigation WITHIN that frame (the site has none today, but may add one -
+                // e.g. a payment/map embed) is not a cross-app jump and should be allowed to load
+                // normally inside the iframe rather than being silently dropped. Logged either way
+                // so a future iframe addition does not look like it "just does nothing" with no trace.
+                boolean webScheme = scheme.equals("https") || scheme.equals("http");
+                if (!webScheme) Log.w(TAG, "blocked non-web navigation from a sub-frame: " + u);
+                return !webScheme;
+            }
+            // only a tap of the user opens another app directly; script navigations and server
+            // redirects (which may follow a script navigation) ask first
+            if (request.hasGesture() && !request.isRedirect()) openExternal(u);
+            else confirmExternal(u);
             return true;
         }
 
         @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-            currentHost = Uri.parse(url).getHost();
+            trustedPage = isTrustedUrl(url);
+            // a new document (reload, language switch, version switch...): like Chrome, drop the GATT
+            // connections, scans and pending operations of the previous page
+            if (ble != null) ble.close();
+            keepScreenOn(false);   // wake locks of the previous page end with it
         }
 
         @Override
         public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-            currentHost = Uri.parse(url).getHost();
+            trustedPage = isTrustedUrl(url);
         }
 
         @Override
+        @SuppressLint("NewApi")   // the system only calls this on API 26+, where RenderProcessGoneDetail exists (no AndroidX for @RequiresApi)
         public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-            Log.e(TAG, "WebView renderer gone, restarting");
+            boolean crashed = detail != null && detail.didCrash();
+            long now = android.os.SystemClock.elapsedRealtime();
+            Log.e(TAG, "WebView renderer gone (" + (crashed ? "crash" : "killed by the system") + ")");
+            // Android's own guidance for this callback: remove the dead WebView from the view
+            // hierarchy and destroy it before doing anything else with the Activity. recreate()
+            // below rebuilds a fresh WebView via onCreate, but the one that just lost its renderer
+            // must not stay attached/interacted with in the meantime.
+            if (view != null) {
+                android.view.ViewParent parent = view.getParent();
+                if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(view);
+                view.destroy();
+            }
+            if (now - lastRendererGone < 15_000) {
+                // gone again right after a restart (crashed or killed): stop the loop instead of
+                // recreating forever
+                toast(t("页面连续崩溃，请重新打开 App", "The page keeps crashing, please reopen the app"));
+                finish();
+                return true;
+            }
+            lastRendererGone = now;
             recreate();
             return true;
         }
@@ -350,7 +423,8 @@ public class MainActivity extends Activity {
         @Override
         public void onPermissionRequest(PermissionRequest request) {
             runOnUiThread(() -> {
-                if (!LocalAssetServer.isAppHost(request.getOrigin().getHost())) {
+                Uri origin = request.getOrigin();   // the SDK documents this as never null, but an OEM WebView build is not a contract we control
+                if (origin == null || !LocalAssetServer.isAppHost(origin.getHost())) {
                     request.deny();
                     return;
                 }
@@ -364,8 +438,11 @@ public class MainActivity extends Activity {
                 if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
                 } else {
+                    // only one system dialog at a time: an older pending request is answered (denied)
+                    if (pendingWebPermission != null && pendingWebPermission != request) pendingWebPermission.deny();
+                    boolean asking = pendingWebPermission != null;
                     pendingWebPermission = request;
-                    requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                    if (!asking) requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
                 }
             });
         }
@@ -386,9 +463,19 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onConsoleMessage(ConsoleMessage m) {
-            Log.d(TAG, "[console] " + m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
+            // page console can contain tokens / ICCIDs: mirrored to logcat in debug builds only
+            if (BleLog.mirror) Log.d(TAG, "[console] " + m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
             return true;
         }
+    }
+
+    private void confirmExternal(Uri u) {
+        runOnUiThread(() -> new AlertDialog.Builder(this)
+                .setTitle(t("打开外部链接？", "Open external link?"))
+                .setMessage(u.toString())
+                .setPositiveButton(t("打开", "Open"), (d, w) -> openExternal(u))
+                .setNegativeButton(t("取消", "Cancel"), null)
+                .show());
     }
 
     private void openExternal(Uri u) {
@@ -396,7 +483,11 @@ public class MainActivity extends Activity {
             Intent i = "intent".equals(u.getScheme())
                     ? Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME)
                     : new Intent(Intent.ACTION_VIEW, u);
+            // standard intent:// hardening: a web link must never target an explicit (possibly
+            // non-exported) component of this or another app, nor smuggle one in via a selector
             i.addCategory(Intent.CATEGORY_BROWSABLE);
+            i.setComponent(null);
+            i.setSelector(null);
             startActivity(i);
         } catch (Exception e) {
             Toast.makeText(this, t("无法打开链接：", "Cannot open link: ") + u, Toast.LENGTH_SHORT).show();
@@ -410,33 +501,52 @@ public class MainActivity extends Activity {
             webView.evaluateJavascript("window.__beeBLE&&window.__beeBLE.saveUrl("
                     + org.json.JSONObject.quote(url) + "," + org.json.JSONObject.quote(name) + ")", null);
         } else {
-            openExternal(Uri.parse(url));
+            // same "ask before leaving the app" policy as shouldOverrideUrlLoading's non-gesture case
+            confirmExternal(Uri.parse(url));
         }
     }
 
     /** Saves base64 content to Download/BeeSIM, returns a human readable location. */
     String saveFile(String name, String mime, String b64) throws Exception {
         byte[] data = Base64.decode(b64, Base64.DEFAULT);
-        String safe = name.replaceAll("[\\\\/:*?\"<>|]", "_");
+        String safe = (name == null ? "" : name).replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_").trim();
+        if (safe.replace(".", "").isEmpty()) safe = "download";   // empty / "." / ".." names
         String where;
         if (Build.VERSION.SDK_INT >= 29) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.MediaColumns.DISPLAY_NAME, safe);
-            cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
             cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/BeeSIM");
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);   // hidden from other apps until complete
             Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) throw new IllegalStateException("MediaStore insert failed");
-            try (OutputStream os = getContentResolver().openOutputStream(uri)) { os.write(data); }
-            where = "Download/BeeSIM/" + safe;
+            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                if (os == null) throw new java.io.IOException("cannot open " + uri);
+                os.write(data);
+            } catch (Exception e) {
+                try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) { }   // no empty leftovers
+                throw e;
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+            String actual = safe;
+            try (android.database.Cursor c = getContentResolver().query(uri, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getString(0) != null) actual = c.getString(0);
+            } catch (Exception ignored) { }
+            where = "Download/BeeSIM/" + actual;
         } else {
-            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "BeeSIM");
+            // Android 9 and below: app folder (no storage permission needed); the message names it
+            File base = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (base == null) base = new File(getFilesDir(), "Download");   // external storage unavailable right now
+            File dir = new File(base, "BeeSIM");
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
             File f = new File(dir, safe);
             try (FileOutputStream os = new FileOutputStream(f)) { os.write(data); }
             where = f.getAbsolutePath();
         }
-        final String msg = t("已保存：", "Saved: ") + where;
+        final String msg = (Build.VERSION.SDK_INT >= 29 ? t("已保存：", "Saved: ") : t("已保存到 App 目录：", "Saved to the app folder: ")) + where;
         runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
         return where;
     }
@@ -455,10 +565,23 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    private long blePermAskedAt, btEnableAskedAt;
+
     void ensureBlePermissions(BoolCallback cb) {
         if (hasBlePermissions()) { cb.done(true); return; }
+        // a request whose result never came back (activity recreated meanwhile) must not block forever
+        if (!blePermCallbacks.isEmpty() && System.currentTimeMillis() - blePermAskedAt > 60_000) finishBlePerm(false);
         blePermCallbacks.add(cb);
-        if (blePermCallbacks.size() == 1) requestPermissions(blePermissions(), REQ_BLE);
+        if (blePermCallbacks.size() == 1) {
+            blePermAskedAt = System.currentTimeMillis();
+            requestPermissions(blePermissions(), REQ_BLE);
+        }
+    }
+
+    private void finishBlePerm(boolean ok) {
+        List<BoolCallback> l = new ArrayList<>(blePermCallbacks);
+        blePermCallbacks.clear();
+        for (BoolCallback c : l) c.done(ok);
     }
 
     @SuppressLint("MissingPermission")
@@ -467,8 +590,10 @@ public class MainActivity extends Activity {
         BluetoothAdapter a = m == null ? null : m.getAdapter();
         if (a == null) { cb.done(false); return; }
         if (a.isEnabled()) { cb.done(true); return; }
+        if (!btEnableCallbacks.isEmpty() && System.currentTimeMillis() - btEnableAskedAt > 60_000) finishBtEnable(false);
         btEnableCallbacks.add(cb);
         if (btEnableCallbacks.size() == 1) {
+            btEnableAskedAt = System.currentTimeMillis();
             try {
                 startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_BT_ENABLE);
             } catch (Exception e) {
@@ -515,12 +640,10 @@ public class MainActivity extends Activity {
             else pendingWebPermission.deny();
             pendingWebPermission = null;
         } else if (requestCode == REQ_BLE) {
-            List<BoolCallback> l = new ArrayList<>(blePermCallbacks);
-            blePermCallbacks.clear();
             if (!all) {
                 Toast.makeText(this, t("需要“附近的设备/蓝牙”权限才能连接 BeeSIM", "Bluetooth permission is required to connect BeeSIM"), Toast.LENGTH_LONG).show();
             }
-            for (BoolCallback c : l) c.done(all);
+            finishBlePerm(all);
         }
     }
 
@@ -552,7 +675,7 @@ public class MainActivity extends Activity {
         webView.onResume();
         if (prefs.getBoolean("dirty", false)) {
             prefs.edit().putBoolean("dirty", false).apply();
-            BleBridge.logData = prefs.getBoolean("log_data", true);
+            App.init(this);
             String before = server.version() == null ? "" : server.version().id;
             server.reload();
             applyWindowTheme();
@@ -571,7 +694,14 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (ble != null) ble.close();
+        try { unregisterReceiver(btState); } catch (Exception ignored) { }
+        // answers below go to a page that is being destroyed: the bridge drops them (no destroyed-WebView calls)
+        if (ble != null) ble.shutdown();
+        // pending web requests can no longer be answered by this activity
+        if (pendingWebPermission != null) { try { pendingWebPermission.deny(); } catch (Exception ignored) { } pendingWebPermission = null; }
+        if (fileCallback != null) { fileCallback.onReceiveValue(null); fileCallback = null; }
+        finishBlePerm(false);
+        finishBtEnable(false);
         if (webView != null) {
             webView.stopLoading();
             webView.destroy();

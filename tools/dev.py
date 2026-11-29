@@ -4,7 +4,7 @@
 #   python tools/dev.py log [tags...]          -> dump filtered logcat
 #   python tools/dev.py clearlog
 import os, subprocess, sys
-ADB = r"C:\AndroidDev\sdk\platform-tools\adb.exe"
+ADB = os.environ.get("ADB", r"C:\AndroidDev\sdk\platform-tools\adb.exe")   # same override as tools/test/lib.js
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "test-shots")
 os.makedirs(OUT, exist_ok=True)

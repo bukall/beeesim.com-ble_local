@@ -19,7 +19,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
-import java.util.List;
 
 /** JavaScript interface of the settings page (window.BeeShell). All methods return JSON strings. */
 final class ShellBridge {
@@ -30,20 +29,45 @@ final class ShellBridge {
     private final SharedPreferences app;
     private final Handler main = new Handler(Looper.getMainLooper());
 
+    /** receives the events of a (possibly already running) sync for this screen */
+    private final SiteSync.Listener syncListener = new SiteSync.Listener() {
+        long last;
+        @Override public void progress(int files, String path) {
+            long now = System.currentTimeMillis();
+            if (now - last < 120) return;
+            last = now;
+            try { emit("sync", new JSONObject().put("files", files).put("path", path)); } catch (Exception ignored) { }
+        }
+        @Override public void done(boolean ok, String id, boolean existed, String message) {
+            try {
+                emit("syncDone", new JSONObject().put("ok", ok).put("id", id == null ? JSONObject.NULL : id)
+                        .put("existed", existed).put("message", message).put("seq", SiteSync.resultSeq()));
+            } catch (Exception ignored) { }
+        }
+    };
+
     ShellBridge(SettingsActivity a, WebView w) {
         act = a;
         web = w;
         vm = VersionManager.get(a);
         pm = PluginManager.get(a);
         app = a.getSharedPreferences("app", Context.MODE_PRIVATE);
+        SiteSync.attach(syncListener);
     }
 
+    /** called from SettingsActivity.onDestroy: stop sending sync events to this (destroyed) page */
+    void detach() { SiteSync.detach(syncListener); }
+
     private void emit(String type, JSONObject data) {
-        main.post(() -> web.evaluateJavascript("window.shell&&shell.onEvent(" + JSONObject.quote(type) + "," + data + ")", null));
+        main.post(() -> {
+            if (act.isFinishing() || act.isDestroyed()) return;   // page already gone
+            web.evaluateJavascript("window.shell&&shell.onEvent(" + JSONObject.quote(type) + "," + data + ")", null);
+        });
     }
 
     @JavascriptInterface
     public String state() {
+        if (!act.isTrustedPage()) return "null";
         JSONObject o = new JSONObject();
         try {
             JSONObject a = new JSONObject();
@@ -55,6 +79,7 @@ final class ShellBridge {
             a.put("model", Build.MANUFACTURER + " " + Build.MODEL);
             String wv = "";
             if (Build.VERSION.SDK_INT >= 26) {
+                @android.annotation.SuppressLint("WebViewApiAvailability")   // no AndroidX in this app; guarded by SDK >= 26
                 PackageInfo w = WebView.getCurrentWebViewPackage();
                 if (w != null) wv = w.packageName + " " + w.versionName;
             }
@@ -71,10 +96,12 @@ final class ShellBridge {
             }
             o.put("versions", arr);
             o.put("syncing", SiteSync.isRunning());
+            JSONObject prog = SiteSync.progress();
+            o.put("syncProgress", prog == null ? JSONObject.NULL : prog);
             JSONObject prefs = new JSONObject();
             prefs.put("web_debug", app.getBoolean("web_debug", false));
             prefs.put("exit_confirm", app.getBoolean("exit_confirm", true));
-            prefs.put("log_data", app.getBoolean("log_data", true));
+            prefs.put("log_data", app.getBoolean("log_data", BleLog.mirror));
             o.put("prefs", prefs);
         } catch (Exception e) {
             try { o.put("error", e.getMessage()); } catch (Exception ignored) { }
@@ -84,6 +111,7 @@ final class ShellBridge {
 
     @JavascriptInterface
     public String plugins(String vid) {
+        if (!act.isTrustedPage()) return "null";
         VersionManager.Version v = vid == null || vid.isEmpty() ? vm.active() : vm.get(vid);
         JSONArray arr = new JSONArray();
         if (v != null) for (PluginManager.Plugin p : pm.list(v)) arr.put(pm.toJson(v, p));
@@ -92,12 +120,14 @@ final class ShellBridge {
 
     @JavascriptInterface
     public void setPluginEnabled(String vid, String pid, boolean on) {
+        if (!act.isTrustedPage()) return;
         pm.setEnabled(vid, pid, on);
         act.applyTheme();
     }
 
     @JavascriptInterface
     public void setPluginSetting(String vid, String pid, String key, String json) {
+        if (!act.isTrustedPage()) return;
         Object val;
         try { val = new JSONTokener(json).nextValue(); } catch (Exception e) { val = json; }
         pm.setSetting(vid, pid, key, val, true);
@@ -106,105 +136,142 @@ final class ShellBridge {
 
     @JavascriptInterface
     public void resetPlugins(String vid) {
+        if (!act.isTrustedPage()) return;
         pm.resetVersion(vid);
         act.applyTheme();
     }
 
     @JavascriptInterface
     public void activate(String vid) {
+        if (!act.isTrustedPage()) return;
         if (vm.get(vid) == null) return;
         vm.setActive(vid);
         act.applyTheme();
     }
 
     @JavascriptInterface
-    public boolean remove(String vid) { return vm.delete(vid); }
+    public boolean remove(String vid) {
+        if (!act.isTrustedPage()) return false;
+        return vm.delete(vid);
+    }
 
+    /** returns false when a sync is already running (its events still arrive on this page) */
     @JavascriptInterface
-    public void sync() {
-        SiteSync.start(act, new SiteSync.Listener() {
-            long last;
-            @Override public void progress(int files, String path) {
-                long now = System.currentTimeMillis();
-                if (now - last < 120) return;
-                last = now;
-                try { emit("sync", new JSONObject().put("files", files).put("path", path)); } catch (Exception ignored) { }
-            }
-            @Override public void done(boolean ok, String id, boolean existed, String message) {
-                try {
-                    emit("syncDone", new JSONObject().put("ok", ok).put("id", id == null ? JSONObject.NULL : id)
-                            .put("existed", existed).put("message", message));
-                } catch (Exception ignored) { }
-            }
-        });
+    public boolean sync() {
+        if (!act.isTrustedPage()) return false;
+        SiteSync.attach(syncListener);
+        return SiteSync.start(act);
+    }
+
+    /** result of a sync that finished while no settings page was open, as JSON (or "null"), returned once */
+    @JavascriptInterface
+    public String takeSyncResult() {
+        if (!act.isTrustedPage()) return "null";
+        JSONObject r = SiteSync.takeResult();
+        return r == null ? "null" : r.toString();
     }
 
     @JavascriptInterface
     public void clearCache() {
+        if (!act.isTrustedPage()) return;
         main.post(() -> {
             web.clearCache(true);
             app.edit().putBoolean("dirty", true).apply();
-            Toast.makeText(act, "网页缓存已清除", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, I18n.t("网页缓存已清除", "Web cache cleared"), Toast.LENGTH_SHORT).show();
         });
     }
 
     @JavascriptInterface
     public void clearData() {
+        if (!act.isTrustedPage()) return;
         main.post(() -> {
             WebStorage.getInstance().deleteAllData();
-            CookieManager.getInstance().removeAllCookies(null);
-            CookieManager.getInstance().flush();
+            // removeAllCookies() is async; flushing before it reports done can persist a cookie
+            // store that hasn't actually been cleared yet, so some cookies could survive a restart.
+            CookieManager.getInstance().removeAllCookies(done -> CookieManager.getInstance().flush());
             web.clearCache(true);
+            BleLog.clearEsim();   // the saved eSIM direct-download log (SM-DP+ hosts, times) goes with the web data
             app.edit().putBoolean("dirty", true).apply();
-            Toast.makeText(act, "网页数据已清除（登录状态、蓝牙设置等已重置）", Toast.LENGTH_LONG).show();
+            Toast.makeText(act, I18n.t("网页数据已清除（登录状态、蓝牙设置、eSIM 直连日志等已重置）", "Web data cleared (login, Bluetooth settings, eSIM direct log… were reset)"), Toast.LENGTH_LONG).show();
         });
     }
 
     @JavascriptInterface
-    public String bleLog() { return BleLog.dump(); }
+    public String bleLog() {
+        if (!act.isTrustedPage()) return "null";
+        return BleLog.dump();
+    }
+
+    /** saved eSIM direct-download log (files/logs/esim.log, survives restarts) */
+    @JavascriptInterface
+    public String esimLog() {
+        if (!act.isTrustedPage()) return "null";
+        return BleLog.dumpEsim();
+    }
 
     @JavascriptInterface
-    public void bleLogClear() { BleLog.clear(); }
+    public long esimLogSize() {
+        if (!act.isTrustedPage()) return -1;
+        return BleLog.esimSize();
+    }
+
+    @JavascriptInterface
+    public void esimLogClear() {
+        if (!act.isTrustedPage()) return;
+        BleLog.clearEsim();
+    }
+
+    @JavascriptInterface
+    public void bleLogClear() {
+        if (!act.isTrustedPage()) return;
+        BleLog.clear();
+    }
 
     @JavascriptInterface
     public void copy(String text) {
+        if (!act.isTrustedPage()) return;
         main.post(() -> {
             ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("BeeSIM", text));
-            Toast.makeText(act, "已复制", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, I18n.t("已复制", "Copied"), Toast.LENGTH_SHORT).show();
         });
     }
 
     @JavascriptInterface
     public void share(String text) {
+        if (!act.isTrustedPage()) return;
         main.post(() -> {
             Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-            act.startActivity(Intent.createChooser(i, "分享日志"));
+            act.startActivity(Intent.createChooser(i, I18n.t("分享日志", "Share log")));
         });
     }
 
     @JavascriptInterface
     public void setPref(String key, boolean value) {
+        if (!act.isTrustedPage()) return;
         if (!key.matches("web_debug|exit_confirm|log_data")) return;
-        app.edit().putBoolean(key, value).putBoolean("dirty", true).apply();
+        // all three apply live (below / read on use): no "dirty" -> no page reload, BLE stays connected
+        app.edit().putBoolean(key, value).apply();
         if ("log_data".equals(key)) BleBridge.logData = value;
         if ("web_debug".equals(key)) main.post(() -> WebView.setWebContentsDebuggingEnabled(value));
     }
 
     @JavascriptInterface
-    public void toast(String msg) { main.post(() -> Toast.makeText(act, msg, Toast.LENGTH_SHORT).show()); }
-
-    @JavascriptInterface
-    public void openUrl(String url) {
-        main.post(() -> {
-            try { act.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))); } catch (Exception ignored) { }
-        });
+    public void toast(String msg) {
+        if (!act.isTrustedPage()) return;
+        main.post(() -> Toast.makeText(act, msg, Toast.LENGTH_SHORT).show());
     }
 
     @JavascriptInterface
-    public void close() { main.post(act::finish); }
+    public void openUrl(String url) {
+        if (!act.isTrustedPage()) return;
+        main.post(() -> act.openExternal(android.net.Uri.parse(url)));
+    }
 
-    /** keeps the compiler aware the list type is used */
-    @SuppressWarnings("unused")
-    private static int count(List<?> l) { return l == null ? 0 : l.size(); }
+    @JavascriptInterface
+    public void close() {
+        if (!act.isTrustedPage()) return;
+        main.post(act::finish);
+    }
+
 }

@@ -22,6 +22,7 @@ app/src/main/
 │   │   ├── dark-mode/                 ← 暗黑模式（默认 OLED 纯黑）
 │   │   ├── ble-chooser/               ← 美化的蓝牙设备选择弹窗
 │   │   ├── settings-entry/            ← 悬浮设置按钮 + 快捷菜单
+│   │   ├── es9-direct/                ← eSIM 直连下载（默认关闭，见下文）
 │   │   └── ui-polish/                 ← 细节美化
 │   └── shell/                         ← App 设置页（settings.html/css/js）
 ├── java/com/beeesim/ble/
@@ -49,7 +50,11 @@ tools/
 * **注入**：返回 `index.html` 时在 `<head>` 中插入 `window.__BEE_BOOT__`（版本信息 + 已启用插件及其设置）、
   `core/bridge.js`、`core/webbluetooth.js` 以及启用插件的 css/js。原文件不变。
 * **蓝牙**：WebView 不支持 `navigator.bluetooth`，由 `webbluetooth.js` + `BleBridge` 实现网页用到的 Web Bluetooth API；
-  MTU 517 协商、高优先级连接、GATT 串行队列 + 超时、133 错误重试、Chrome 同款服务黑名单。
+  MTU 517 协商、高优先级连接、GATT 串行队列 + 超时（超时后吞掉迟到回调）、133 错误重试（可取消）、
+  Web Bluetooth 官方 GATT 黑名单（WebBluetoothCG/registries，服务 + 特征）。不支持的过滤条件（manufacturerData 等）会直接报错，不会变成“匹配所有设备”。
+* **桥接安全**：原生接口只响应 `https://beeesim.com` 主页面，且每次调用都要带随机令牌（启动时注入 `__BEE_BOOT__`，
+  core 读取后立即删除）；本站资源不再带 `Access-Control-Allow-Origin`，跨域 iframe 拿不到令牌。设置页接口只响应设置页自身。
+* **页面切换**：每次新文档（刷新、切换语言、切换版本）都会断开原生 GATT、停止扫描、关闭原生选择框、清除亮屏，旧页面的迟到应答不会落到新页面。
   设备选择界面由 `ble-chooser` 插件提供；停用该插件时使用原生对话框。
 
 ## 源码版本（版本切换）
@@ -57,12 +62,24 @@ tools/
 * 设置 → 源码版本：列出内置版本和已下载版本，可**切换**、**删除**（内置版本不可删）。
 * **同步网页最新版**：App 内直接从 beeesim.com 下载为一个新版本（`files/versions/<id>`），旧版本保留；
   网页没变化时提示“已是最新”。新版本会继承当前版本的插件配置。
-* 电脑端：`python tools\mirror.py` 把网站最新版镜像为新的**内置**版本后重新打包（`--prune 3` 只保留最新 3 个）。
+* **同步规则**（App 内同步 `SiteSync` + `SiteRefs` 与 `tools/mirror.py` 一致，两边各有单元测试）：
+  * 404 / SPA 兜底页 / 多次重试仍失败 / 传输不完整（Content-Length 不符，gzip 校验 CRC）的文件都算缺失。
+  * 引用分**强**（`src/href`、CSS `url()`、`import/from`、`./` `../` `/` `https://` 开头的显式路径、`__vite__mapDeps` 里的 `assets/…`）和**弱**（压缩代码里只是长得像文件名的裸字符串）。
+    只有**强引用**的 `/ble/assets/*.js|css` 缺失才整次失败、不保存；弱引用缺失只记录。
+  * 版本号取所有文件里最高的 `BeeSIM Web vX`；入口 `index-*.js` 找不到直接失败。
+  * “已是最新”：入口 hash 与某个**内置**版本相同时，拿到首页就返回；与某个**已下载**版本相同时会完整下载一遍，用来补全该副本缺失的文件，然后提示“已是最新”或“已补全 N 个文件”。
+  * 第三方资源（图标字体）失败不阻止保存，但会在结果里提示。
+  * 没有做内容哈希校验：服务器不提供校验值，Vite 文件名里的 hash 由打包图计算、无法从文件内容复算；真实性依赖 HTTPS。
+* App 升级带来更新的**内置**版本时，如果之前手动固定在旧版本，会自动切到新内置版本（继承插件配置），旧版本保留可切回。
+* 电脑端：`python tools\mirror.py` 把网站最新版镜像为新的**内置**版本后重新打包（`--prune 3` 只保留网页版本号最新的 3 个）。
 * 版本 id = `网页版本号-入口文件hash`，例如 `2.3.6-DrmplIO0`。
 
 ## 插件
 
 插件 = 一个目录 + `plugin.json`，放在 `assets/plugins/<id>/`（所有版本可用）或 `versions/<ver>/plugins/<id>/`（只属于该版本，同 id 时覆盖内置插件）。
+
+（下面是合法 JSON，可直接复制。`id` 必须与目录名一致，不一致时以目录名为准；`run_at`：`document_start` 在网站脚本之前同步执行，
+`document_end` 以 `type=module` 方式在网站自身的模块脚本之后执行（此时 Vue 已挂载）；`required: true` 的插件不能被关闭。）
 
 ```json
 {
@@ -70,9 +87,11 @@ tools/
   "name": "我的插件",
   "description": "说明",
   "version": "1.0.0",
+  "author": "me",
   "order": 50,
   "default_enabled": true,
-  "run_at": "document_start",          // 或 document_end
+  "required": false,
+  "run_at": "document_start",
   "compat": { "minWeb": "2.0.0", "maxWeb": "", "versions": ["*"] },
   "js": ["main.js"],
   "css": ["style.css"],
@@ -98,6 +117,48 @@ tools/
 | `BeeApp.native.call(method,args)` | 调用原生（`toast`、`haptic`、`openSettings`、`setSystemBars`…） |
 | `BeeApp.site` / `BeeApp.app` / `BeeApp.theme` | 当前源码版本、App 信息、当前主题 |
 | `BeeApp.toast(msg)` / `openSettings()` / `ready(fn)` | 便捷方法 |
+| `BeeApp.lang()` / `BeeApp.zh()` | 网站当前语言（与网站 i18n 同规则：localStorage `lang`，否则系统语言） |
+
+## eSIM 直连下载（es9-direct 插件，默认关闭）
+
+网站下载 eSIM 时，所有 ES9+ 请求（InitiateAuthentication / AuthenticateClient / GetBoundProfilePackage /
+HandleNotification）都发给官方代理 `/fetch/v2/plugin/esim/rsp/es9plus/execute.do`，由代理转发给运营商的 SM-DP+。
+开启插件后：
+
+* 插件接管网站对这个地址的 `fetch`，改由原生 `Es9Direct` 直接 `POST https://<SM-DP+>/gsma/rsp2/es9plus/<function>`
+  （`X-Admin-Protocol` 取网站算出的 `gsma/rsp/vX.Y.Z`，请求体去掉代理专用的 `protocol` 字段），再把结果包装成代理的
+  `{status, data, msg}` 格式交回网站，网站自己的进度条和错误提示照常工作。下载、写卡流程本身不变。
+* **不会**悄悄退回官方代理：直连失败就报错；网站如果以后换了别的 eSIM 接口，插件会直接阻止该请求并提示（fail closed）。
+* **同时阻止安装日志上传**：网站每次装卡后（成功或失败，以及手动“上传日志”）会把 `smdpAddress + matchingId`（即激活码）、EID 和完整的
+  ES9+ 往返日志发到 `/fetch/v1/main/common/logger.do`。插件开启时默认拦截（设置项“阻止网站上传安装日志”）。
+  开启后官方还能看到的只有与下载无关的请求（登录、固件检查等）。
+* SM-DP+ 地址只接受公网域名：IP、`localhost`、`.local`、`beeesim.com` 一律拒绝。
+* 证书：系统 CA + `res/raw/esim_ci_roots.pem`（GSMA RSP2 Root CI1、OISTE、Entrust 等 8 个正式 eSIM 根证书，来源与校验值见文件头）。
+  SM-DP+ 的 TLS 证书大多由 GSMA CI 签发，Android 本身不信任。
+  “系统 CA”指 Android 自带且用户没有停用的根证书；**用户自己安装的 CA 不信任**（与 Android 默认、WebView 一致），
+  抓包证书、MDM 或被诱导安装的证书都无法解密直连流量。
+* 只连接公网地址：域名解析到内网 / 本机 / 运营商 NAT 等地址时拒绝（在建立 TLS 之前检查实际连接的 IP）。
+* “宽松”证书模式：只对**下一次**下载生效。下载一开始，设置就恢复为标准，宽松只保存在页面内存里，用于这一次下载
+  （同一服务器、最多 15 分钟）。所以下载中途失败、刷新、App 被杀，都不会让它一直开着。每次使用都会弹出警告。
+  宽松时 eUICC 仍会校验 SM-DP+ 的签名（不会装上伪造的卡），但传输**不再保密**：中间人可以读到激活码、EID、ICCID。
+  **这套“只用一次、同主机、最多 15 分钟”的节流只在插件 JS 层实现**；原生 `Es9Direct`/`BleBridge` 只认参数里的
+  `"relaxed"`/`"strict"` 标志本身，不在原生层重复加这层限制——哪一层决定什么时候传 `relaxed`，就由那一层负责节流，
+  原生层始终按字面执行，不会替调用方多做或少做校验。如果网站未来自己需要以别的方式触发不校验证书的直连请求，
+  原生层不会额外拦着它。
+* 下载开始、下载配置文件、发送通知时弹出进度提示（可关）；错误和安全提示总会弹出。
+* 日志：设置 → 蓝牙日志 →“eSIM 直连（已保存）”，前缀 `[eSIM直连]`，保存在 `files/logs/esim.log`（最多约 256 KB，App 重启不丢，
+  不参与备份 / 换机迁移）：服务器、ES9+ 功能、HTTP 状态、`functionExecutionStatus` 与 subjectCode/reasonCode、耗时、
+  TLS 失败时的证书链、被阻止的日志上传。**不记录请求/响应内容**（含 eUICC 身份和会话签名数据）。
+  可在日志页清空；“清除网页数据”也会一并删除。
+* “阻止网站上传安装日志”可以关闭（例如要把日志发给官方客服），关闭后网站照常上传。
+* eSIM 直连拦截的是网站对本域（含 `www.beeesim.com`）发出的 `fetch`/`XHR`/`navigator.sendBeacon`；这是插件的覆盖范围，
+  不是通用的网络沙箱——网站若改用其它跨域地址、Worker 等方式发请求，不在拦截范围内。
+
+## 已知问题（来自官方网页，等待官方修复）
+
+* SM-DP+（或处于中间人位置的一方）返回的 `statusCodeData.message` 等错误文案，网页自己的代码会不转义地通过
+  `innerHTML` 渲染到弹窗里。这是 `assets/versions/<id>/site/` 下网页自身的代码（本项目不修改网页源码），通过官方代理
+  或本插件直连都会遇到同样的处理方式；等官方修复网页的转义问题后，同步新版网页即可去掉这条记录。
 
 ## 设置入口
 
@@ -121,7 +182,16 @@ $env:JAVA_HOME="<你的 JDK 17 安装路径>"
 .\gradlew.bat assembleDebug assembleRelease
 ```
 
-输出在 `app/build/outputs/apk/`，`dist/` 中保存发布用 APK（release 目前使用 debug 签名）。
+输出在 `app/build/outputs/apk/`。`dist/` 只是本地存放发布包的目录（已 gitignore，APK 通过 GitHub Release 发布）。
+
+**正式签名**：在工程根目录放 `keystore.properties`（已 gitignore）：
+```
+storeFile=C:/path/release.jks
+storePassword=...
+keyAlias=...
+keyPassword=...
+```
+没有这个文件时 release 回退到 debug 签名，构建日志会给出警告。`res/xml/shortcuts.xml` 的 `targetPackage` 必须等于 applicationId，构建时会自动检查。
 
 ## 测试
 
@@ -142,4 +212,6 @@ node tools\test\run.js --install web      # 先构建并安装 debug 包
 
 * 结果：`test-shots/latest/`（每个套件的 json、截图、`logcat.txt`、`summary.json`）。
 * 测试**不会**启用/停用/删除/添加 eSIM、升级固件或登录。
-* 运行前自动：唤醒屏幕、充电时保持亮屏、授予蓝牙/相机权限。需要 debug 包（WebView 可调试）。
+* 运行前自动：唤醒屏幕、充电时保持亮屏（结束后恢复）、授予蓝牙/相机权限。需要 debug 包（WebView 可调试）。
+* 连了多台设备时用环境变量 `ADB_SERIAL` 指定；`ADB` 可覆盖 adb 路径。没有匹配的套件或 0 项检查都按失败处理。
+* offline 测试只读 Wi-Fi / 移动数据的**开关**设置（不是当前连接），结束后按原开关恢复。

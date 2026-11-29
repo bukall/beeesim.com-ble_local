@@ -10,15 +10,46 @@ android {
         applicationId 'com.beeesim.ble.offline'
         minSdk 24
         targetSdk 36
-        versionCode 3
-        versionName '1.1.1'
+        versionCode 4
+        versionName '1.2.0'
+        // safe default for any build type/flavor added later that doesn't set its own value
+        // (shortcuts.xml / SettingsActivity export rely on this placeholder always resolving)
+        manifestPlaceholders = [settingsExported: 'false']
+    }
+
+    // 正式签名：在工程根目录放 keystore.properties（已 gitignore），内容：
+    //   storeFile=C:/path/release.jks  storePassword=…  keyAlias=…  keyPassword=…
+    // 没有这个文件时 release 回退到 debug 签名（方便直接安装），构建时会打印警告。
+    def ksFile = rootProject.file('keystore.properties')
+    def ks = new Properties()
+    if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+    signingConfigs {
+        release {
+            if (ksFile.exists()) {
+                def required = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']
+                def missing = required.findAll { !ks[it] }
+                if (missing) {
+                    throw new GradleException("keystore.properties is missing: ${missing.join(', ')} " +
+                            "(expected storeFile/storePassword/keyAlias/keyPassword, see README)")
+                }
+                storeFile file(ks['storeFile'])
+                storePassword ks['storePassword']
+                keyAlias ks['keyAlias']
+                keyPassword ks['keyPassword']
+            }
+        }
     }
 
     buildTypes {
+        // SettingsActivity: launcher shortcuts start it as this app, so it needs no export. Only the
+        // debug build exports it, because the test suite opens it with `adb shell am start -n`.
+        debug {
+            manifestPlaceholders = [settingsExported: 'true']
+        }
         release {
             minifyEnabled false
-            // 使用 debug 签名，方便直接安装；正式发布请替换为自己的签名
-            signingConfig signingConfigs.debug
+            signingConfig ksFile.exists() ? signingConfigs.release : signingConfigs.debug
+            manifestPlaceholders = [settingsExported: 'false']
         }
     }
 
@@ -27,8 +58,45 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    lint {
+        // part of the regular checks (tmp/check.cmd, README): any lint error fails the build
+        abortOnError true
+        checkReleaseBuilds true
+    }
+
     androidResources {
         // 网页资源原样打包，不压缩 js/css 以便 WebView 读取更快
-        noCompress += ['js', 'css', 'html', 'woff', 'png', 'jpg']
+        noCompress += ['js', 'css', 'html', 'json', 'svg', 'woff', 'woff2', 'png', 'jpg']
+    }
+}
+
+dependencies {
+    // JVM unit tests only (app/src/test): pure-Java rules such as SiteRefs; not packaged in the APK
+    testImplementation 'junit:junit:4.13.2'
+    // the real org.json for JVM tests (android.jar only has stubs that throw)
+    testImplementation 'org.json:json:20240303'
+}
+
+if (!rootProject.file('keystore.properties').exists()) {
+    logger.warn('keystore.properties not found: the release APK is signed with the DEBUG key (not for publishing)')
+}
+
+// res/xml/shortcuts.xml cannot use ${applicationId}: every variant's FINAL applicationId (incl. an
+// applicationIdSuffix of a build type / flavor) must match it, otherwise the shortcuts silently break.
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def cap = variant.name.substring(0, 1).toUpperCase() + variant.name.substring(1)
+        def check = tasks.register("checkShortcuts${cap}") {
+            def xml = file('src/main/res/xml/shortcuts.xml')
+            def appId = variant.applicationId
+            inputs.file(xml)
+            inputs.property('applicationId', appId)
+            doLast {
+                def id = appId.get()
+                def bad = (xml.text =~ /targetPackage="([^"]+)"/).collect { it[1] }.findAll { it != id }
+                if (bad) throw new GradleException("shortcuts.xml targetPackage ${bad} != applicationId ${id} of variant ${variant.name}")
+            }
+        }
+        tasks.matching { it.name == "pre${cap}Build" }.configureEach { dependsOn check }
     }
 }

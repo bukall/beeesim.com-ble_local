@@ -1,7 +1,7 @@
 # memory.md — 项目记忆
 
 > 本文件是这个项目的**唯一记忆文件**。以后所有与本项目相关的记忆（约定、决策、坑、环境、测试方法、待办）都写在这里，按章节追加，过时的条目直接修改或删除。
-> 最后更新：2026-11-25
+> 最后更新：2026-11-25（1.2.0 评审修复后）
 
 ## 1. 项目目标与硬性约定
 
@@ -9,6 +9,7 @@
 - 内核：Android System WebView（Chromium）。需要蓝牙 + 网络权限（另有相机、亮屏、振动）。
 - **网页源码绝不修改**：`assets/versions/<id>/site/` 下的文件保持下载原样，方便随时从网页端同步新版。所有扩展（暗黑、蓝牙界面、设置入口、美化…）都以**插件**形式在运行时注入。
 - **插件配置按源码版本隔离**：键为 `<版本id>|<插件id>|enabled/settings`（SharedPreferences `plugins`）。新同步的版本继承当前版本的配置。
+- **所有文件数据存在外部专属目录**：`getExternalFilesDir(null)`（即 `/storage/emulated/0/Android/data/com.beeesim.ble.offline/files`），无需 root、无需任何存储权限即可读写，用户也能直接用文件管理器访问。已下载网页版本（`App.dataDir()/versions`）、蓝牙/eSIM 日志（`App.dataDir()/logs`）都在这里；取不到时（极少见，如外置卡被拔出）回退到内部存储 `getFilesDir()`。老版本升级上来的内部存储数据会在 `App.onCreate` 自动搬一次（`migrateToExternalDataDirOnce`）。设置开关等小量配置仍用 SharedPreferences（系统固定存内部存储，不受此规则约束）。
 - 设置里必须能**切换源码版本**（网页更新后可退回旧版），旧版本保留；内置版本不可删除。
 - 暗黑模式默认 **OLED 纯黑**。
 - 回复用户一律简体中文。
@@ -37,9 +38,24 @@
 - `VersionManager`：内置 `assets/versions/<id>`，下载 `files/versions/<id>`；`app` prefs 的 `active_version`、`dirty`（设置改动后主界面 onResume 重新加载）。
 - `PluginManager`：内置 `assets/plugins/<id>/plugin.json`，版本专属 `<version>/plugins/<id>/` 覆盖同 id；`compat`(minWeb/maxWeb/versions)。
 - `SiteSync`：App 内同步，先下到 `.tmp-*`，完整后改名为 `<id>`；已存在则提示“已是最新”。关键 js/css 缺失则整体失败。
-- `BleBridge`：扫描引擎（JS 驱动 `startScan/pickDevice`，或原生备用对话框 `requestDevice`）、GATT 串行队列、MTU 517、133 重试一次、日志 `BleLog`（设置 → 蓝牙日志，logcat tag `BeeBLE`）。
+- `BleBridge`：扫描引擎（JS 驱动 `startScan/pickDevice`，或原生备用对话框 `requestDevice`）、GATT 串行队列、MTU 517、133 重试一次、日志 `BleLog`（设置 → 蓝牙日志；只有 debug 包同时写 logcat，tag `BeeBLE`；`[eSIM直连]` 行另存 `files/logs/esim.log`）。
 - 设置页 `assets/shell/settings.*`，主机 `https://app.beesim.local/`，JS 接口 `BeeShell`（ShellBridge）。主题通过 URL `?theme=` 在首屏前设置。
-- 桌面快捷方式：设置、蓝牙日志（`--es page log`）。
+- 桌面快捷方式：设置、蓝牙日志（`--es page log`，只接受 log/versions/plugins）。SettingsActivity `taskAffinity=""` + `excludeFromRecents`：静态快捷方式固定带 NEW_TASK|CLEAR_TASK，同 affinity 会销毁主界面并断开蓝牙。
+- **桥接安全**：`LocalAssetServer.TOKEN`（每次进程随机）经 `__BEE_BOOT__.token` 给页面，bridge.js 读到闭包后删除；`BleBridge.invoke(token, id, method, args)`；只信任 https 主框架。本站资源不加 ACAO（只有 `site/ext/` 第三方文件加）。`BeeShell` 每个接口先检查 `SettingsActivity.isTrustedPage()`。
+- **页面切换** `MainActivity.onPageStarted` → `ble.close()` + `keepScreenOn(false)`；JS 调用 id 随机起点。
+- **引用解析** `SiteRefs`（纯 Java，JVM 单元测试 `app/src/test/.../SiteRefsTest`，含用真实内置镜像做回归）：强引用（src/href、url()、import/from、显式路径、`__vite__mapDeps`）缺失才致命，裸字符串是弱引用。`tools/mirror.py` 同规则，`tools/test/mirror_rules_test.py`（core 套件会跑）。
+- **es9-direct 插件（eSIM 直连下载，默认关闭）**：网站所有 ES9+ 请求走 `window.fetch('/fetch/v2/plugin/esim/rsp/es9plus/execute.do?action=<fn>', body{smdpAddress, protocol, ...})`，响应信封 `{status, data, msg}`，`handleReasonCode` 读 `data.header.functionExecutionStatus.statusCodeData.reasonCode`。插件 hook fetch → `BeeBLE es9` → `Es9Direct.call`（原生 HTTPS，绕开 CORS；信任系统 CA + `res/raw/esim_ci_roots.pem`），未知 eSIM 接口一律阻止。日志前缀 `[eSIM直连]`，不记录报文内容。
+  - 还会拦截 `/fetch/v1/main/common/logger.do`（网站 uploadLogger：装卡后上传激活码 + EID + ES9+ 报文），设置项 `block_logger` 默认开。宽松 TLS 在下载开始（initiateAuthentication）时就把设置改回 strict，本次下载靠页面内存里的 laxSession（同 host，15 分钟）。严格模式只信任 AndroidCAStore 的 system: 别名 + eSIM CI，不信任 user: CA；连接后检查对端 IP 必须是公网。`[eSIM直连]` 行持久化到 files/logs/esim.log。
+  - 运行的版本不是用户选的（未固定时跟随最新内置版本；固定的版本已不存在）时，插件配置从 `last_active` 继承（VersionManager.carryOverConfig，Application.onCreate 调用，任何入口都先执行），否则直连插件会被悄悄关掉。
+  - versions.test 会 setActive（固定版本），整套测试前后原样保存 / 写回 app 与 plugins prefs。
+  - 2026-11-25 用户实测：release 包长按桌面图标 → 设置 能打开（release 不导出 SettingsActivity 没影响快捷方式）。
+  - 2026-11-25 实测（假 challenge，不会下载任何卡）：rsp-eu.redteamobile.com、rsp.truphone.com、consumer.rsp.world 均经 GSMA RSP2 Root CI1 握手成功并返回 ES9+ 错误；prod.smdp-plus.rsp.goog 返回的是 Symantec 测试根签发的证书，被正确拒绝。**真实下载尚未测试**（用户无可用的卡），出问题先看蓝牙日志 `[eSIM直连]` 行。
+- **GATT 超时**：超时后队列一直等旧操作的迟到回调（`consumeStale`），最长 8 秒；等不到就判定卡死、断开连接让网页重连（Android 的 busy 标志本来也会让后续操作全失败）。
+- 进程级开关（`BleLog.mirror`、`log_data`、WebView 调试）在 `App`（Application）里初始化：快捷方式可以直接冷启动到设置页。
+- SettingsActivity 只在 debug 包导出（`manifestPlaceholders.settingsExported`，测试要 `am start -n`）；release 不导出，桌面快捷方式照常可用。
+- **同步**：`SiteSync.start(ctx)` 返回 false 表示已在进行；监听器 `attach/detach`，结果一直保存到某个设置页 `takeSyncResult()` 确认为止；进度 `state().syncProgress`。
+- 版本/插件元数据有缓存（内置只读一次，已下载按目录/version.json 修改时间）；`LocalAssetServer` 无全局锁，按快照服务。
+- `log_data` 与 logcat 镜像（`BleLog.mirror`）默认只在 debug 包开启；日志一条永远一行（换行被转义）。
 - 插件 API 见 README（`BeeApp.settings/setSetting/on/hook/pushBack/native.call/...`）。
 
 ## 5. 踩过的坑（别再犯）
@@ -55,7 +71,16 @@
 - 多个编辑工具并行修改同一文件会互相覆盖，改同一文件要串行。
 - MIUI 可能在重装后/用户操作后撤销蓝牙权限，并弹出系统授权框挡住一切——测试前 `pm grant`（测试库已自动做）。
 - 手机锁屏/Doze 时网络请求会 “Software caused connection abort”；测试前 `svc power stayon usb` + 解锁。
-- Android 30 秒内超过 5 次 startScan 会被系统静默节流。
+- Android 30 秒内超过 5 次 startScan 会被系统静默节流（BleBridge 现在会直接提示“扫描过于频繁”）。
+- org.json `optString(i, null)` 对 JS 的 null 返回字符串 "null"：原生读可空字符串一律用 `BleBridge.optStr`。
+- 方法引用 `this::next` 每次生成新 Runnable，`removeCallbacks(this::next)` 永远移除不掉：要移除的定时任务必须存成字段。
+- 云端/子 agent 评审期间不要同时改仓库：评审员会读到中间状态（JS 已改 Java 未改）。
+- 依赖有 sha256 校验（gradle/verification-metadata.xml）：升级 AGP/依赖后要从 **clean** 构建、带 lint 和单元测试重新生成（命令见 settings.gradle 注释），再手工补 linux/osx 的 aapt2（AGP 只解析当前系统的那个），否则别的机器/CI 构建直接失败。
+- 常规检查：`gradlew clean assembleDebug assembleRelease testDebugUnitTest testReleaseUnitTest lintDebug lintRelease` + `node tools\test\run.js core`；lint 有 error 即失败（abortOnError）。
+- Android 13+ 冷启动窗口颜色：`SplashScreen.setSplashScreenTheme` 在每次换主题时记下 AppTheme / AppTheme.Light，下次启动生效。
+- 默认字符串资源是英文（values），中文在 values-zh。
+- 真机测试必须先解锁手机：锁屏时 adb 点击无效、WebView 停止渲染，CDP 调用会超时（测试会干净地失败，不会卡住）。
+- 电脑休眠会让远程会话断开、写文件授权失败，长任务前把睡眠设为“从不”。
 
 ## 6. 测试（tools/test）
 
@@ -70,11 +95,15 @@
 - 1.0.0：首版离线 App + Web Bluetooth 桥接。
 - 1.1.0：版本管理 + 插件体系（dark-mode / ble-chooser / settings-entry / ui-polish）+ 设置页 + 蓝牙日志 + App 内同步。
 - 1.1.1：修复选择框跳动、悬浮按钮无法点击、快捷方式日志页无暗黑（及首屏浅→暗闪烁）、同步提示 null（NPE）、深链返回键；测试整理为 tools/test，全部 79 项通过（2026-11-25）。
+- 1.2.0：新增 es9-direct 插件（eSIM 直连下载，默认关闭）。
+- 1.2.0：两位评审员（A 33 条、B 41 条）全部问题修复：同步完整性、BLE 生命周期（可取消重试、页面切换复位、超时迟到回调）、null 语义、桥接令牌/CORS/intent 加固、日志注入、性能缓存、测试假阳性与挂起等；正式签名改为读 keystore.properties（2026-11-25）。
+- 1.2.0：第三批多位评审员（temp.md，合计 60+ 条，含大量重复）全部问题核实修复，含：同步路径穿越/原子性/版本号识别失败兜底、离线隔离（LocalAssetServer 读取失败不再落到真实网络）、WebView 渲染进程崩溃清理、依赖校验元数据补全、mirror.py 与 App 内同步规则对齐、桥接 Promise 挂起/静默失败、Web Bluetooth 属性校验、es9-direct 域名/sendBeacon 拦截范围、悬浮按钮边界、iframe 导航策略等；数据目录迁移到外部专属存储 `Android/data/<package>/files`；memory.md 隐私泄露清理并 force-push 覆盖远端历史（2026-11-29）。
 
 ## 8. 待办 / 想法
 
-- 正式签名（替换 debug 签名）。
-- 同步较慢（约 35 秒 / 29 文件，逐个串行 + 重试），可改为并发下载。
+- README 已记录一条"已知问题（来自官方网页，等待官方修复）"：SM-DP+ 错误文案被网页自身代码通过 innerHTML 不转义渲染，属于网页源码问题，等官方修复、同步新版网页后移除该记录。
+- 正式签名：只差证书本身（放 keystore.properties 即可，见 README）。
+- 同步较慢（约 35 秒 / 29 文件，逐个串行 + 重试），可改为并发下载（网页未变化时现在拿到首页就返回）。
 - 可考虑在网页内暗黑模式下处理网站的 toast/loader 组件细节。
 
 ## 9. Git

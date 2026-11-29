@@ -6,7 +6,7 @@
   if (!App) return;
   var ID = 'ble-chooser';
   var LAST = 'bee.chooser.last';
-  var zh = /^zh/i.test(navigator.language || 'zh');
+  var zh = App.zh ? App.zh() : /^zh/i.test(navigator.language || 'zh');   // follows the site's language
   var T = zh ? {
     title: '连接 BeeSIM', scanning: '正在搜索附近的设备…', found: '已发现 {n} 台设备', done: '搜索完成',
     none: '没有发现设备', tips: ['确认 BeeSIM 已开机并靠近手机', '确认设备没有被其他手机连接', '可点击“重新扫描”再试一次'],
@@ -21,6 +21,8 @@
   function S() { return App.settings(ID); }
   function domErr(name, msg) { try { return new DOMException(msg, name); } catch (e) { var x = new Error(msg); x.name = name; return x; } }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  // localStorage can throw (private mode, storage disabled by policy): never let that break scanning
+  function lastId() { try { return localStorage.getItem(LAST); } catch (e) { return null; } }
   function level(rssi) { return rssi >= -60 ? 4 : rssi >= -70 ? 3 : rssi >= -82 ? 2 : 1; }
 
   var BT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 10 10-5 5V2l5 5L7 17"/></svg>';
@@ -104,7 +106,7 @@
       // the last used device is pinned to the top.
       rows: {},
       render: function (devs) {
-        var last = localStorage.getItem(LAST);
+        var last = lastId();
         var ids = Object.keys(devs);
         var empty = list.querySelector('.empty');
         if (!ids.length) {
@@ -169,13 +171,19 @@
     return ui;
   }
 
+  var active = null;   // cancel() of the sheet currently shown: only one chooser at a time
+
   function request(opts) {
+    if (active) active();   // a second requestDevice() (double tap) replaces the open sheet
     return App.native.call('prepareScan', []).then(function () {
+      if (active) active();
       return new Promise(function (resolve, reject) {
         var ui = build(), found = {}, finished = false, autoTimer = null;
         var removeBack = App.pushBack(function () { cancel(); });
+        active = cancel;
         function cleanup() {
           finished = true;
+          if (active === cancel) active = null;
           clearTimeout(autoTimer);
           removeBack();
           App.native.off('scan', onScan);
@@ -201,7 +209,7 @@
           if (finished) return;
           found[d.id] = d;
           ui.render(found);
-          if (S().auto_pick_last && !autoTimer && d.id === localStorage.getItem(LAST)) {
+          if (S().auto_pick_last && !autoTimer && d.id === lastId()) {
             ui.setAuto(T.auto + ' ' + (d.name || d.id));
             autoTimer = setTimeout(function () { pick(d.id); }, 900);
           }

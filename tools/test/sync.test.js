@@ -5,6 +5,7 @@ const L = require('./lib');
 
 async function run(s) {
   s.check('phone is online', L.online());
+  L.clearLog();   // the crash check below must only see this run
   L.startSettings('versions');
   await L.sleep(2000);
   const sp = await L.page('app.beesim.local');
@@ -21,12 +22,13 @@ async function run(s) {
   const after = JSON.parse(await sp.ev('BeeShell.state()')).versions.map(v => v.id);
   if (r && r.ok && !r.existed) {
     s.check('new version added, old ones kept', before.every(v => after.includes(v)) && after.includes(r.id), after);
-    // keep the device clean: a freshly synced version is only kept when it is really new
+    // a really new website version is kept on the phone on purpose (it is a real, switchable version)
   } else {
     s.check('no duplicate version created', after.length === before.length, after);
   }
   await sp.ev(`document.getElementById('modal').hidden = true; true`);
-  s.check('no crash in log', !/FATAL|AndroidRuntime: E/.test(L.logcat(['AndroidRuntime'])));
+  // "-v time" format: "11-25 20:31:02.123 E/AndroidRuntime( 1234): FATAL EXCEPTION: ..."
+  s.check('no crash in log', !/FATAL EXCEPTION|E\/AndroidRuntime/.test(L.logcat(['AndroidRuntime'])));
   await sp.ev('BeeShell.close()');
   sp.close();
 }

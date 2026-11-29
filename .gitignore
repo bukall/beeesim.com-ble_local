@@ -20,6 +20,7 @@ dist/
 *.aab
 *.jks
 *.keystore
+keystore.properties
 
 # --- logs / generated reports ---
 build.log
@@ -41,3 +42,6 @@ desktop.ini
 node_modules/
 __pycache__/
 *.pyc
+
+# --- unrelated local tool state, not part of this project ---
+.mimosa/

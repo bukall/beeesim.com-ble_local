@@ -4,8 +4,16 @@
         <item name="android:colorPrimary">#51a2ff</item>
         <item name="android:colorPrimaryDark">#51a2ff</item>
         <item name="android:colorAccent">#51a2ff</item>
-        <item name="android:statusBarColor">#51a2ff</item>
-        <item name="android:navigationBarColor">#ffffff</item>
+        <!-- Cold-start window color. Android 13+: MainActivity.applyWindowTheme() picks AppTheme or
+             AppTheme.Light for the NEXT launch's splash (SplashScreen.setSplashScreenTheme), so light
+             users never see black and dark users never see white. Below 13 the default theme (OLED
+             black) is used. -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+
+    <style name="AppTheme.Light">
         <item name="android:windowBackground">@android:color/white</item>
     </style>
 </resources>

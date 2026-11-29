@@ -25,21 +25,31 @@
     refresh: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.5 0 4.8 1 6.5 2.7L21 8"/><path d="M21 3v5h-5"/></svg>',
     down: '<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>'
   };
-  var PIC = { 'dark-mode': ICON.theme, 'ble-chooser': ICON.bt, 'settings-entry': '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 1v4M12 19v4M4.2 4.2l2.9 2.9M16.9 16.9l2.9 2.9M1 12h4M19 12h4M4.2 19.8l2.9-2.9M16.9 7.1l2.9-2.9"/></svg>', 'ui-polish': '<svg viewBox="0 0 24 24"><path d="m12 3-1.9 5.8L4 10l5 3.6L7.5 20 12 16.5 16.5 20 15 13.6 20 10l-6.1-1.2Z"/></svg>' };
+  var PIC = { 'dark-mode': ICON.theme, 'ble-chooser': ICON.bt, 'es9-direct': ICON.down, 'settings-entry': '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 1v4M12 19v4M4.2 4.2l2.9 2.9M16.9 16.9l2.9 2.9M1 12h4M19 12h4M4.2 19.8l2.9-2.9M16.9 7.1l2.9-2.9"/></svg>', 'ui-polish': '<svg viewBox="0 0 24 24"><path d="m12 3-1.9 5.8L4 10l5 3.6L7.5 20 12 16.5 16.5 20 15 13.6 20 10l-6.1-1.2Z"/></svg>' };
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function J(s) { try { return JSON.parse(s); } catch (e) { return null; } }
-  function load() { st = J(B.state()) || {}; applyTheme(st.theme); return st; }
+  function load() {
+    st = J(B.state()) || {};
+    applyTheme(st.theme);
+    // a sync started earlier (this page may have been closed and reopened meanwhile) keeps showing progress
+    if (!st.syncing) syncState = null;
+    else if (st.syncProgress && st.syncProgress.files) syncState = '已下载 ' + st.syncProgress.files + ' 个文件 · ' + st.syncProgress.path;
+    else if (!syncState) syncState = '正在同步…';
+    return st;
+  }
   function applyTheme(t) { document.documentElement.setAttribute('data-theme', t || 'light'); }
   function fmtSize(b) { return b > 1048576 ? (b / 1048576).toFixed(2) + ' MB' : Math.round(b / 1024) + ' KB'; }
   function fmtDate(ms) { if (!ms) return '-'; var d = new Date(ms), p = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
   function active() { return (st.versions || []).filter(function (v) { return v.active; })[0] || {}; }
   function toast(m) { var t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2000); }
+  // one dialog at a time; a new one first answers the open one with "cancel" (no dangling promise)
   function confirmBox(o) {
+    if (modalClose) modalClose();
     return new Promise(function (res) {
       var m = $('#modal');
       m.innerHTML = '<div class="sheet"><h3>' + esc(o.title) + '</h3><p>' + esc(o.text) + '</p><div class="acts">' +
-        '<button class="btn" data-r="0">' + (o.cancel || '取消') + '</button><button class="btn ' + (o.danger ? 'dan' : 'pri') + '" data-r="1">' + (o.ok || '确定') + '</button></div></div>';
+        '<button class="btn" data-r="0">' + esc(o.cancel || '取消') + '</button><button class="btn ' + (o.danger ? 'dan' : 'pri') + '" data-r="1">' + esc(o.ok || '确定') + '</button></div></div>';
       m.hidden = false;
       var done = function (r) { m.hidden = true; m.innerHTML = ''; modalClose = null; res(r); };
       modalClose = function () { done(false); };
@@ -92,7 +102,7 @@
 
       '<div class="gt">蓝牙</div><div class="group">' +
       row({ icon: ICON.log, color: 'c', title: '蓝牙日志', sub: '扫描、连接、MTU、收发数据记录', tap: 'log' }) +
-      row({ icon: ICON.bt, color: 'b', title: '记录收发数据（HEX）', sub: '关闭后日志只记录连接事件', toggle: 'log_data', on: st.prefs && st.prefs.log_data }) +
+      row({ icon: ICON.bt, color: 'b', title: '记录收发数据（HEX）', sub: '可能含 EID/ICCID 等，分享日志前请确认；关闭后只记录连接事件', toggle: 'log_data', on: st.prefs && st.prefs.log_data }) +
       '</div>' +
 
       '<div class="gt">高级</div><div class="group">' +
@@ -143,7 +153,7 @@
         if (ok) { B.activate(use); toast('已切换，返回后生效'); pageVersions(); }
       });
       if (del) confirmBox({ title: '删除版本', text: '将删除该版本的离线文件和它的插件配置，此操作不可恢复。', ok: '删除', danger: true }).then(function (ok) {
-        if (ok) { toast(B.remove(del) ? '已删除' : '无法删除当前或内置版本'); pageVersions(); }
+        if (ok) { toast(B.remove(del) ? '已删除' : '没有删除：内置版本、正在使用的版本（主界面重新加载后可删），或文件删除失败'); pageVersions(); }
       });
       if (plug) go('plugins/' + encodeURIComponent(plug));
     };
@@ -205,7 +215,7 @@
         if (f.type === 'select') return '<div class="field"><label>' + esc(f.label) + '</label><div class="opts">' + (f.options || []).map(function (o) {
           return '<button data-k="' + esc(f.key) + '" data-t="select" data-val="' + esc(o.value) + '" aria-pressed="' + (o.value === v) + '">' + esc(o.label) + '</button>';
         }).join('') + '</div></div>';
-        if (f.type === 'number') return '<div class="field"><label>' + esc(f.label) + '</label><div class="rng"><input type="range" data-k="' + esc(f.key) + '" data-t="number" min="' + (f.min || 0) + '" max="' + (f.max || 100) + '" step="' + (f.step || 1) + '" value="' + v + '"><output>' + v + '</output></div></div>';
+        if (f.type === 'number') return '<div class="field"><label>' + esc(f.label) + '</label><div class="rng"><input type="range" data-k="' + esc(f.key) + '" data-t="number" min="' + esc(f.min || 0) + '" max="' + esc(f.max || 100) + '" step="' + esc(f.step || 1) + '" value="' + esc(v) + '"><output>' + esc(v) + '</output></div></div>';
         return '<div class="field"><label>' + esc(f.label) + '</label><input data-k="' + esc(f.key) + '" data-t="text" value="' + esc(v) + '"></div>';
       }).join('') + '</div>' : '') +
       '<div class="note">设置立即保存，返回主界面后生效。</div>';
@@ -238,21 +248,37 @@
     }
   }
 
+  /** log text -> HTML; EVERY part is escaped (a raw line may start with anything, see B-R1) */
+  function logHtml(txt) {
+    return txt.split('\n').map(function (l) {
+      if (!l) return '';
+      var m = l.match(/^(\S+) (\w) (.*)$/); if (!m) return esc(l);
+      var cls = m[2] === 'E' ? 'e' : m[2] === 'W' ? 'w' : /^>>/.test(m[3]) ? 'tx' : /^<</.test(m[3]) ? 'rx' : '';
+      return '<span class="t">' + esc(m[1]) + '</span> <span class="' + cls + '">' + esc(m[3]) + '</span>';
+    }).join('\n');
+  }
+
   var logTimer = null;
+  var logTab = 'ble';   // 'ble' = in-memory Bluetooth log, 'esim' = saved eSIM direct-download log
   function pageLog() {
     setBar('蓝牙日志', '<button id="lauto">自动刷新</button>');
-    view.innerHTML = '<div class="logbar"><button class="btn" data-l="refresh">' + ICON.refresh + '刷新</button><button class="btn" data-l="copy">' + ICON.copy + '复制</button>' +
+    view.innerHTML = '<div class="vtabs" id="ltabs"><button data-tab="ble" aria-pressed="' + (logTab === 'ble') + '">蓝牙（本次运行）</button>' +
+      '<button data-tab="esim" aria-pressed="' + (logTab === 'esim') + '">eSIM 直连（已保存）</button></div>' +
+      '<div class="logbar"><button class="btn" data-l="refresh">' + ICON.refresh + '刷新</button><button class="btn" data-l="copy">' + ICON.copy + '复制</button>' +
       '<button class="btn" data-l="share">' + ICON.share + '分享</button><button class="btn dan" data-l="clear">' + ICON.trash + '清空</button></div><pre class="log" id="log"></pre>';
     var pre = $('#log');
+    function text() { return (logTab === 'esim' ? B.esimLog() : B.bleLog()) || ''; }
+    var lastSize = -2;
+    function tick() {   // auto refresh: the saved eSIM log is only re-read when its size changed
+      if (logTab === 'esim') { var n = B.esimLogSize(); if (n === lastSize) return; lastSize = n; }
+      render();
+    }
     function render() {
-      var txt = B.bleLog() || '';
+      var txt = text();
       var atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-      pre.innerHTML = txt ? txt.split('\n').map(function (l) {
-        if (!l) return '';
-        var m = l.match(/^(\S+) (\w) (.*)$/); if (!m) return esc(l);
-        var cls = m[2] === 'E' ? 'e' : m[2] === 'W' ? 'w' : /^>>/.test(m[3]) ? 'tx' : /^<</.test(m[3]) ? 'rx' : '';
-        return '<span class="t">' + m[1] + '</span> <span class="' + cls + '">' + esc(m[3]) + '</span>';
-      }).join('\n') : '<span class="t">暂无日志。连接 BeeSIM 后这里会显示扫描、连接和数据收发记录。</span>';
+      pre.innerHTML = txt ? logHtml(txt) : '<span class="t">' + (logTab === 'esim'
+        ? '暂无 eSIM 直连记录。开启“eSIM 直连下载”插件后下载 eSIM，这里会保存每一步的服务器、结果码和耗时（不含报文内容），App 重启后也保留。'
+        : '暂无日志。连接 BeeSIM 后这里会显示扫描、连接和数据收发记录。') + '</span>';
       if (atBottom) pre.scrollTop = pre.scrollHeight;
     }
     render();
@@ -260,15 +286,21 @@
     var auto = $('#lauto');
     auto.onclick = function () {
       if (logTimer) { clearInterval(logTimer); logTimer = null; auto.textContent = '自动刷新'; }
-      else { logTimer = setInterval(render, 1000); auto.textContent = '停止刷新'; }
+      else { logTimer = setInterval(tick, 1000); auto.textContent = '停止刷新'; }
     };
     view.onclick = function (e) {
+      var tb = e.target.closest('[data-tab]');
+      if (tb) { logTab = tb.getAttribute('data-tab'); return pageLog(); }
       var b = e.target.closest('[data-l]'); if (!b) return;
       var a = b.getAttribute('data-l');
       if (a === 'refresh') render();
-      if (a === 'copy') B.copy(B.bleLog());
-      if (a === 'share') B.share(B.bleLog());
-      if (a === 'clear') { B.bleLogClear(); render(); }
+      if (a === 'copy') B.copy(text());
+      if (a === 'share') B.share(text());
+      if (a === 'clear') {
+        if (logTab === 'esim') confirmBox({ title: '清空 eSIM 直连日志', text: '已保存的直连下载记录会被删除，出问题时将无法排查。', ok: '清空', danger: true })
+          .then(function (ok) { if (ok) { B.esimLogClear(); setTimeout(render, 300); } });
+        else { B.bleLogClear(); render(); }
+      }
     };
   }
 
@@ -276,7 +308,7 @@
   function startSync() {
     if (st.syncing) return toast('同步正在进行中');
     syncState = '正在连接 beeesim.com …';
-    B.sync();
+    if (!B.sync()) toast('同步正在进行中');
     st.syncing = true;
     if (location.hash !== '#versions') go('versions'); else pageVersions();
   }
@@ -286,10 +318,15 @@
     if (g) return go(g.getAttribute('data-go'));
     var tg = e.target.closest('.tg[data-pref]');
     if (tg) {
-      var on = tg.getAttribute('aria-checked') !== 'true';
-      tg.setAttribute('aria-checked', on);
-      B.setPref(tg.getAttribute('data-pref'), on);
-      if (tg.getAttribute('data-pref') === 'web_debug') toast(on ? '已允许网页调试' : '已关闭网页调试');
+      var on = tg.getAttribute('aria-checked') !== 'true', pref = tg.getAttribute('data-pref');
+      var apply = function () {
+        tg.setAttribute('aria-checked', on);
+        B.setPref(pref, on);
+        if (pref === 'web_debug') toast(on ? '已允许网页调试' : '已关闭网页调试');
+      };
+      // remote debugging exposes the login session to any connected computer: confirm first
+      if (pref === 'web_debug' && on) confirmBox({ title: '允许网页调试？', text: '开启后，连接 USB 的电脑可以通过 chrome://inspect 查看和控制网页，包括登录状态。仅在排查问题时开启，用完请关闭。', ok: '开启', danger: true }).then(function (ok) { if (ok) apply(); });
+      else apply();
       return;
     }
     var a = e.target.closest('[data-act]');
@@ -307,13 +344,15 @@
   var depth = 0;
   function go(h, replace) {
     if (replace) location.replace('#' + h);
-    else { depth++; location.hash = h; }
+    else if (location.hash.replace(/^#/, '') !== h) { depth++; location.hash = h; }   // same hash: no history entry
+    else render();
   }
   function render() {
     if (logTimer) { clearInterval(logTimer); logTimer = null; }
     view.onclick = null;
     load();   // every page (also deep links like #log from the launcher shortcut) applies the theme
-    var h = decodeURIComponent(location.hash.replace(/^#/, ''));
+    var h;
+    try { h = decodeURIComponent(location.hash.replace(/^#/, '')); } catch (e) { h = ''; }   // malformed %xx
     var parts = h.split('/');
     $('#back').style.visibility = 'visible';
     window.scrollTo(0, 0);
@@ -329,6 +368,8 @@
   $('#back').onclick = function () { if (!shell.back()) B.close(); };
 
   window.shell = {
+    logHtml: logHtml,                   // used by the test suite (log injection, B-R1)
+    refresh: function () { load(); },   // theme follows the system ("跟随系统"): re-read and apply
     back: function () {
       if (modalClose) { modalClose(); return true; }
       if (depth > 0) { depth--; history.back(); return true; }
@@ -337,6 +378,10 @@
     onEvent: function (type, d) {
       if (type === 'sync') { syncState = '已下载 ' + d.files + ' 个文件 · ' + d.path; var s = $('#sync small'); if (s) s.textContent = syncState; }
       if (type === 'syncDone') {
+        // the same result can arrive twice (pending result read at start-up + the event): show it once
+        if (d.seq && d.seq === shownSyncSeq) return;
+        shownSyncSeq = d.seq;
+        B.takeSyncResult();   // acknowledge: this page shows the result, it must not be shown again
         syncState = null;
         st.syncing = false;
         if (!d.ok) { confirmBox({ title: '同步失败', text: (d.message && d.message !== 'null') ? d.message : '网络错误，请稍后重试', ok: '好的' }); if (location.hash === '#versions') pageVersions(); return; }
@@ -349,6 +394,10 @@
       }
     }
   };
+  var shownSyncSeq = 0;
   render();
+  // a sync that finished while no settings page was open: show its result now
+  var pendingSync = J(B.takeSyncResult());
+  if (pendingSync) setTimeout(function () { shell.onEvent('syncDone', pendingSync); }, 0);
   setTimeout(function () { document.documentElement.classList.add('ready'); }, 300);
 })();

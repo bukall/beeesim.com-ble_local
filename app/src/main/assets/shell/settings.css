@@ -13,7 +13,7 @@ html.ready body{transition:background .25s,color .25s}
 button{font:inherit;color:inherit}
 svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
-.bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;height:54px;padding:0 8px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;height:54px;padding:0 8px;background:var(--bg);background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .bar h1{flex:1;margin:0;font-size:17px;font-weight:700;text-align:center;padding-right:40px}
 .bar.has-r h1{padding-right:0}
 .back{width:40px;height:40px;border:0;background:none;border-radius:12px;display:grid;place-items:center;color:var(--accent)}

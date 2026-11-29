@@ -5,10 +5,11 @@
   if (!App) return;
   var ID = 'settings-entry';
   var POS = 'bee.fab.pos';
-  var zh = /^zh/i.test(navigator.language || 'zh');
+  var zh = App.zh ? App.zh() : /^zh/i.test(navigator.language || 'zh');   // follows the site's language
   var T = zh ? { settings: 'App 设置', theme: '切换主题', light: '浅色', oled: 'OLED 纯黑', dark: '深色', ver: '源码版本' }
              : { settings: 'App settings', theme: 'Toggle theme', light: 'Light', oled: 'OLED black', dark: 'Dark', ver: 'Source' };
   function S() { return App.settings(ID); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   var SIZES = { s: 40, m: 48, l: 56 };
 
   var GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -49,7 +50,11 @@
     function size() { return SIZES[S().size] || 48; }
     function clamp(x, y) {
       var w = innerWidth, h = innerHeight, s = size();
-      return { x: Math.max(6, Math.min(w - s - 6, x)), y: Math.max(56, Math.min(h - s - 72, y)) };
+      // on a short/narrow window the naive min/max bounds can invert (max < min), which would push
+      // the button off-screen instead of just clamping it to one edge - keep max >= min always.
+      var minX = 6, maxX = Math.max(minX, w - s - 6);
+      var minY = 56, maxY = Math.max(minY, h - s - 72);
+      return { x: Math.max(minX, Math.min(maxX, x)), y: Math.max(minY, Math.min(maxY, y)) };
     }
     function place(p, animate) {
       p = clamp(p.x, p.y);
@@ -60,6 +65,8 @@
     }
     var pos;
     try { pos = JSON.parse(localStorage.getItem(POS)); } catch (e) { }
+    // a corrupted/edited value could parse into something that isn't {x,y} with finite numbers
+    if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number' || !isFinite(pos.x) || !isFinite(pos.y)) pos = null;
     if (!pos) pos = { x: innerWidth - size() - 10, y: innerHeight * 0.62 };
     applyStyle();
     pos = place(pos);
@@ -120,13 +127,15 @@
         '<div class="it" data-a="settings">' + GEAR + T.settings + '</div>' +
         (dm ? '<div class="it" data-a="theme">' + (t === 'light' ? MOON : SUN) + T.theme +
           '<small>' + (t === 'light' ? T.light : T[t] || t) + '</small></div>' : '') +
-        '<div class="sep"></div><div class="ver">' + T.ver + ' v' + ((App.site && App.site.webVersion) || '?') +
-        ' · ' + ((App.site && App.site.entry) || '') + '</div>';
+        '<div class="sep"></div><div class="ver">' + T.ver + ' v' + esc((App.site && App.site.webVersion) || '?') +
+        ' · ' + esc((App.site && App.site.entry) || '') + '</div>';
       root.appendChild(veil);
       root.appendChild(menuEl);
       var s = size(), mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
       var left = pos.x + s / 2 < innerWidth / 2 ? pos.x : pos.x + s - mw;
       var top = pos.y - mh - 8 < 40 ? pos.y + s + 8 : pos.y - mh - 8;
+      // the button can be dragged close to the bottom edge too - clamp so the menu never falls off-screen
+      top = Math.max(8, Math.min(innerHeight - mh - 8, top));
       menuEl.style.left = Math.max(8, Math.min(innerWidth - mw - 8, left)) + 'px';
       menuEl.style.top = top + 'px';
       menuEl.style.setProperty('--ox', (pos.x + s / 2 - left) + 'px');
