@@ -177,11 +177,30 @@ public final class BleBridge {
                 if (p == null || !pmg.isEnabled(v, p)) { reject(id, "NotAllowedError", "es9-direct plugin is disabled"); break; }
                 final String host = a.getString(0), action = a.getString(1), body = a.getString(2), proto = optStr(a, 3);
                 final boolean relaxed = "relaxed".equals(optStr(a, 4));
-                new Thread(() -> resolve(id, Es9Direct.call(act, host, action, body, proto, relaxed).toString()), "es9-" + action).start();
+                new Thread(() -> {
+                    try {
+                        resolve(id, Es9Direct.call(act, host, action, body, proto, relaxed).toString());
+                    } catch (Throwable e) {
+                        // Es9Direct.call() is documented to never throw, but a bare thread body with
+                        // no guard at all would leave the page's Promise hung forever if that ever
+                        // stops being true (e.g. an OOM or a future refactor) - same defensive style
+                        // already used by the saveFile thread branch above.
+                        Log.e(TAG, "es9 " + action, e);
+                        reject(id, "NetworkError", msg(e));
+                    }
+                }, "es9-" + action).start();
                 break;
             }
             case "toast": act.toast(a.getString(0)); resolve(id, "null"); break;
-            case "log": BleLog.i("[page] " + a.optString(0)); resolve(id, "null"); break;
+            case "log": {
+                // BleLog persists any line containing BleLog.ESIM to esim.log as if it were a genuine
+                // eSIM-direct entry (see BleLog.add()); without this, the page could forge a fake,
+                // persisted log line just by including that exact substring in its own text.
+                String pageMsg = a.optString(0).replace(BleLog.ESIM, "[esim-tag]");
+                BleLog.i("[page] " + pageMsg);
+                resolve(id, "null");
+                break;
+            }
             case "haptic": act.haptic(); resolve(id, "null"); break;
             default: reject(id, "NotSupportedError", "Unknown method " + m);
         }
@@ -311,19 +330,21 @@ public final class BleBridge {
 
     /** returns null on success, else error message */
     private String startScanEngine(String owner, JSONObject opts, long durationMs, ScanSink sink) {
-        // a scan of another owner (native dialog vs page chooser) is told that it was replaced
-        // (a rescan by the same owner is silent, so the page chooser does not flash "finished")
-        stopScanEngine(owner.equals(scanOwner) ? "restart" : "replaced");
         BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) return "Bluetooth LE scanner unavailable";
         final List<Filter> filters = parseFilters(opts);
         // Android silently returns NO results after the 5th scan start within 30 s: say so instead
+        // (checked BEFORE stopping any scan already running - a rejected call must not kill a scan
+        // that was otherwise progressing normally; the caller gets an error and nothing else changes)
         long now = android.os.SystemClock.elapsedRealtime();
         while (!scanStarts.isEmpty() && now - scanStarts.peekFirst() > 30_000) scanStarts.pollFirst();
         if (scanStarts.size() >= 5) {
             long secs = (30_000 - (now - scanStarts.peekFirst())) / 1000 + 1;
             return t("扫描过于频繁，请 " + secs + " 秒后再试", "Scanning too often, retry in " + secs + " s");
         }
+        // a scan of another owner (native dialog vs page chooser) is told that it was replaced
+        // (a rescan by the same owner is silent, so the page chooser does not flash "finished")
+        stopScanEngine(owner.equals(scanOwner) ? "restart" : "replaced");
         // forget devices of earlier scans (connected ones keep their BluetoothDevice)
         scanned.keySet().retainAll(conns.keySet());
         scanOwner = owner;
@@ -651,6 +672,9 @@ public final class BleBridge {
             connecting = false;
             ready = false;
             closeGatt();
+            // this Conn is fully given up on now: drop it so it does not sit in `conns` forever
+            // (memory, and it kept making scanned.keySet().retainAll(conns.keySet()) above retain it)
+            conns.remove(address);
             for (int id : connectIds) reject(id, "NetworkError", msg);
             connectIds.clear();
         }
@@ -703,6 +727,7 @@ public final class BleBridge {
                     } else {
                         ready = false;
                         closeGatt();
+                        conns.remove(address);
                     }
                     BleLog.w("disconnected status " + status);
                     if (wasReady) {
@@ -774,6 +799,7 @@ public final class BleBridge {
             boolean wasReady = ready;
             ready = false;
             closeGatt();
+            conns.remove(address);
             if (wasReady) {
                 try { event("disconnected", new JSONObject().put("device", address)); } catch (Exception ignored) { }
             }
@@ -838,11 +864,15 @@ public final class BleBridge {
             return false;
         }
 
-        /** write one packet; payloads larger than MTU-3 on write-without-response are split */
+        /** write one packet; payloads larger than MTU-3 are split regardless of write type */
         boolean writePacket(Op op) {
             byte[] chunk = op.data;
             int max = Math.max(20, mtu - 3);
-            if (op.writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE && op.data.length > max) {
+            // the ATT_MTU-3 payload ceiling applies to BOTH write types at the GATT layer, not just
+            // "no response" - onCharacteristicWrite()'s remaining > 0 continuation below already
+            // drives this loop generically regardless of writeType, so fragmenting here for
+            // WRITE_TYPE_DEFAULT too (writeValueWithResponse()) is all that was missing.
+            if (op.data.length > max) {
                 chunk = java.util.Arrays.copyOfRange(op.data, 0, max);
                 op.data = java.util.Arrays.copyOfRange(op.data, max, op.data.length);
                 op.remaining = 1;
@@ -909,13 +939,22 @@ public final class BleBridge {
             main.post(() -> {
                 if (consumeStale(d.getCharacteristic())) return;
                 Op op = current;
-                if (op == null || (op.type != Op.NOTIFY_ON && op.type != Op.NOTIFY_OFF)) return;
+                // same cross-check as onCharacteristicRead/onCharacteristicWrite (op.ch == c): without
+                // it, a descriptor-write callback for a DIFFERENT characteristic's CCCD than the one
+                // actually queued (a stale/crossed callback) could be misread as finishing the
+                // current NOTIFY_ON/OFF op.
+                if (op == null || op.ch != d.getCharacteristic() || (op.type != Op.NOTIFY_ON && op.type != Op.NOTIFY_OFF)) return;
                 finish(op, status == BluetoothGatt.GATT_SUCCESS, null, "Descriptor write failed (status " + status + ")");
             });
         }
 
         @Override
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
+            // an already-closed Conn's gatt is nulled out by closeGatt(); Android can still deliver a
+            // callback it had already queued before close() ran, and nothing else here checked for
+            // that - letting a stale notify fire into whatever page the WebView now shows (after a
+            // navigation that otherwise does close() every open Conn - see MainActivity.onPageStarted)
+            if (g != gatt) return;
             final String b64 = Base64.encodeToString(value == null ? new byte[0] : value, Base64.NO_WRAP);
             if (logData) BleLog.i("<< " + (value == null ? 0 : value.length) + "B " + BleLog.hex(value, 24));
             final BluetoothGattService s = c.getService();
@@ -975,6 +1014,7 @@ public final class BleBridge {
         c.ready = false;
         if (c.connecting) c.failConnect("Connection cancelled.");
         else c.closeGatt();
+        conns.remove(address);   // failConnect() above already removes itself; harmless if already gone
         if (wasReady) {
             try { event("disconnected", new JSONObject().put("device", address)); } catch (Exception ignored) { }
         }

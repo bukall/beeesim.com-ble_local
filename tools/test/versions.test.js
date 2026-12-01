@@ -1,6 +1,11 @@
 // Source versions + per-version plugin isolation.
 // Creates a temporary fake "old" version on the phone (copy of the bundled one), tests switching,
 // isolation and deletion, then removes it again.
+//
+// All app data (versions/, logs/, and since round 4 the app/plugins settings themselves) lives
+// under the app's external, no-permission-needed folder (App.dataDir(): getExternalFilesDir(null)),
+// so this whole file talks to the device with plain `adb shell`/`adb push` - no `run-as` needed
+// (that only ever worked for files under /data/data/<pkg>, which nothing here lives under anymore).
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -8,6 +13,8 @@ const L = require('./lib');
 const B = require('./beesim');
 
 const TMP_ID = '2.3.5-TESTOLD';
+
+function extDir() { return `/storage/emulated/0/Android/data/${L.PKG}/files`; }
 
 function bundledVersion() {
   const dir = path.join(L.ROOT, 'app', 'src', 'main', 'assets', 'versions');
@@ -31,13 +38,12 @@ function pushFakeVersion(src) {
   const vj = JSON.parse(fs.readFileSync(path.join(local, 'version.json'), 'utf8'));
   Object.assign(vj, { id: TMP_ID, webVersion: '2.3.5', entry: 'TESTOLD', source: 'downloaded', syncedAt: Date.now() - 30 * 86400e3 });
   fs.writeFileSync(path.join(local, 'version.json'), JSON.stringify(vj));
-  L.shell('rm -rf /data/local/tmp/' + TMP_ID);
-  L.adb('push', local, '/data/local/tmp/');
-  L.shell(`run-as ${L.PKG} mkdir -p files/versions`);
-  L.shell(`run-as ${L.PKG} cp -r /data/local/tmp/${TMP_ID} files/versions/`);
-  L.shell('rm -rf /data/local/tmp/' + TMP_ID);
+  const dst = `${extDir()}/versions/${TMP_ID}`;
+  L.shell(`rm -rf '${dst}'`);
+  L.shell(`mkdir -p '${extDir()}/versions'`);
+  L.adb('push', local, dst);
   fs.rmSync(local, { recursive: true, force: true });
-  return L.shell(`run-as ${L.PKG} ls files/versions`).includes(TMP_ID);
+  return L.shell(`ls '${extDir()}/versions'`).includes(TMP_ID);
 }
 async function settings() {
   L.startSettings();
@@ -63,6 +69,7 @@ async function run(s) {
   let sp = await settings();
   try {
     let st = JSON.parse(await sp.ev('BeeShell.state()'));
+    const curModeBefore = JSON.parse(await sp.ev(`BeeShell.plugins('${cur.id}')`)).find(x => x.id === 'dark-mode').settings.mode;
     s.check('versions listed', st.versions.some(v => v.id === TMP_ID) && st.versions.some(v => v.id === cur.id), st.versions.map(v => v.id + (v.active ? '*' : '')));
     await sp.ev(`location.hash = 'versions'; true`);
     await L.sleep(800);
@@ -72,7 +79,10 @@ async function run(s) {
     await sp.ev(`BeeShell.setPluginEnabled('${TMP_ID}', 'settings-entry', false)`);
     const po = JSON.parse(await sp.ev(`BeeShell.plugins('${TMP_ID}')`)), pc = JSON.parse(await sp.ev(`BeeShell.plugins('${cur.id}')`));
     const mode = (l) => l.find(x => x.id === 'dark-mode').settings.mode;
-    s.check('plugin settings stored per version', mode(po) === 'light' && mode(pc) !== 'light', { old: mode(po), cur: mode(pc) });
+    // compare the CURRENT version against its own value from just before this step (not a hardcoded
+    // "!== 'light'"), so the check is unaffected by whatever theme the person running the suite had
+    // actually chosen for their own app before starting the test
+    s.check('plugin settings stored per version', mode(po) === 'light' && mode(pc) === curModeBefore, { old: mode(po), cur: mode(pc), curBefore: curModeBefore });
 
     await sp.ev(`BeeShell.activate('${TMP_ID}')`);
     await sp.ev('BeeShell.close()');
@@ -107,33 +117,34 @@ async function run(s) {
 
 // ---- P2 / A-R22: an APK update brings a new bundled version while the user never pinned one. The new
 // version id must inherit the plugin config of the version that ran before (here: es9-direct ON).
-// Simulated by editing the app's prefs: "last_active" = a fake older version that had es9-direct on.
-function readPrefs(name) { return L.shell(`run-as ${L.PKG} cat shared_prefs/${name}.xml 2>/dev/null`); }
-function writePrefs(name, xml) {
-  const local = path.join(L.ROOT, 'tmp', name + '.xml');
-  fs.writeFileSync(local, xml);
-  L.adb('push', local, '/data/local/tmp/' + name + '.xml');
-  L.shell(`run-as ${L.PKG} cp /data/local/tmp/${name}.xml shared_prefs/${name}.xml`);
-  L.shell(`rm -f /data/local/tmp/${name}.xml`);
+// Simulated by editing the app's own ExtPrefs JSON files directly on the device (app/plugins "prefs" -
+// see ExtPrefs.java): "last_active" = a fake older version that had es9-direct on.
+function readPrefs(name) {
+  const out = L.shell(`cat '${extDir()}/prefs/${name}.json' 2>/dev/null`);
+  try { return JSON.parse(out); } catch { return {}; }
+}
+function writePrefs(name, obj) {
+  const local = path.join(L.ROOT, 'tmp', name + '.json');
+  fs.writeFileSync(local, JSON.stringify(obj));
+  L.shell(`mkdir -p '${extDir()}/prefs'`);
+  L.adb('push', local, `${extDir()}/prefs/${name}.json`);
   fs.rmSync(local, { force: true });
 }
-function setEntry(xml, tag, key, value) {
-  const re = new RegExp(`\\s*<(boolean|string)[^>]*name="${key.replace(/[|.]/g, '\\$&')}"[^>]*?(/>|>[^<]*</string>)`, 'g');
-  xml = xml.replace(re, '');
-  if (value === null) return xml;
-  const el = tag === 'boolean' ? `<boolean name="${key}" value="${value}" />` : `<string name="${key}">${value}</string>`;
-  return xml.includes('<map />') ? xml.replace('<map />', `<map>\n    ${el}\n</map>`) : xml.replace('</map>', `    ${el}\n</map>`);
-}
+// stable stringify (sorted keys) so a round trip through the device is compared by content, not by
+// the JSON key order ExtPrefs happens to write things back in
+function canon(obj) { return JSON.stringify(obj, Object.keys(obj).sort()); }
+
 async function carryOver(s, cur, app0, plug0) {
   const FAKE = '2.3.0-FAKEPREV';
   L.shell('am force-stop ' + L.PKG);
-  if (!/<map/.test(app0)) { s.check('carry-over: app prefs readable', false, app0.slice(0, 120)); return; }
   try {
     // the case under test is "never pinned": no active_version, last_active = the previous version
-    writePrefs('app', setEntry(setEntry(app0, 'string', 'active_version', null), 'string', 'last_active', FAKE));
-    let plug = /<map/.test(plug0) ? plug0 : "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map />\n";
-    plug = setEntry(plug, 'boolean', `${cur.id}|es9-direct|enabled`, null);
-    plug = setEntry(plug, 'boolean', `${FAKE}|es9-direct|enabled`, 'true');
+    const appUnpinned = { ...app0, last_active: FAKE };
+    delete appUnpinned.active_version;
+    writePrefs('app', appUnpinned);
+    let plug = { ...plug0 };
+    delete plug[`${cur.id}|es9-direct|enabled`];
+    plug[`${FAKE}|es9-direct|enabled`] = true;
     writePrefs('plugins', plug);
     L.startMain();
     const m = await mainState();
@@ -142,22 +153,22 @@ async function carryOver(s, cur, app0, plug0) {
     // Q4(b): first start after the update straight into Settings (launcher shortcut): carried over
     // already (Application.onCreate), before any screen shows plugin config
     L.shell('am force-stop ' + L.PKG);
-    writePrefs('app', setEntry(setEntry(app0, 'string', 'active_version', null), 'string', 'last_active', FAKE));
+    writePrefs('app', appUnpinned);
     writePrefs('plugins', plug);
     L.startSettings('plugins');
     await L.sleep(3000);
     const pb = readPrefs('plugins');
-    s.check('carry-over also when the first start goes straight into Settings',
-      new RegExp(`name="${cur.id}\\|es9-direct\\|enabled" value="true"`).test(pb), pb.match(new RegExp(`${cur.id}\\|es9-direct[^/]*`, 'g')));
+    s.check('carry-over also when the first start goes straight into Settings', pb[`${cur.id}|es9-direct|enabled`] === true, pb);
 
     // Q4(a): pinned to a version that no longer exists -> follows the newest, with the pinned config
     L.shell('am force-stop ' + L.PKG);
-    writePrefs('app', setEntry(setEntry(app0, 'string', 'active_version', FAKE), 'string', 'last_active', FAKE));
+    const appPinnedToGone = { ...app0, active_version: FAKE, last_active: FAKE };
+    writePrefs('app', appPinnedToGone);
     writePrefs('plugins', plug);
     L.startMain();
     const m2 = await mainState();
     const ap = readPrefs('app');
-    s.check('pinned version gone: unpinned, config carried over', m2.site === cur.id && m2.plugins.includes('es9-direct') && !/name="active_version"/.test(ap), { m2, pinned: /active_version/.test(ap) });
+    s.check('pinned version gone: unpinned, config carried over', m2.site === cur.id && m2.plugins.includes('es9-direct') && !('active_version' in ap), { m2, pinned: 'active_version' in ap });
   } finally {
     L.shell('am force-stop ' + L.PKG);
   }
@@ -175,12 +186,11 @@ const runAll = async (s) => {
     await carryOver(s, cur, app0, plug0);
   } finally {
     L.shell('am force-stop ' + L.PKG);
-    if (/<map/.test(app0)) writePrefs('app', app0);
-    if (/<map/.test(plug0)) writePrefs('plugins', plug0); else L.shell(`run-as ${L.PKG} rm -f shared_prefs/plugins.xml`);
-    const norm = (x) => x.replace(/\s+/g, ' ').trim();   // adb output vs file: line endings differ
+    writePrefs('app', app0);
+    writePrefs('plugins', plug0);
     const back = readPrefs('app'), plugBack = readPrefs('plugins');
-    s.check('user prefs restored exactly (pinned state, plugin config)', norm(back) === norm(app0) && norm(plugBack) === norm(plug0),
-      { pinnedBefore: /active_version/.test(app0), pinnedAfter: /active_version/.test(back), appSame: norm(back) === norm(app0), pluginsSame: norm(plugBack) === norm(plug0) });
+    s.check('user prefs restored exactly (pinned state, plugin config)', canon(back) === canon(app0) && canon(plugBack) === canon(plug0),
+      { pinnedBefore: 'active_version' in app0, pinnedAfter: 'active_version' in back, appSame: canon(back) === canon(app0), pluginsSame: canon(plugBack) === canon(plug0) });
     L.startMain();
     await L.sleep(2500);
   }

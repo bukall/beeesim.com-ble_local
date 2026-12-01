@@ -33,7 +33,7 @@ public final class App extends Application {
     static void rememberSplash(android.app.Activity a, String theme) {
         if (android.os.Build.VERSION.SDK_INT < 33) return;
         boolean light = "light".equals(theme);
-        SharedPreferences p = a.getSharedPreferences("app", Context.MODE_PRIVATE);
+        SharedPreferences p = ExtPrefs.get(a, "app");
         if (p.contains("splash_light") && p.getBoolean("splash_light", false) == light) return;
         try {
             a.getSplashScreen().setSplashScreenTheme(light ? R.style.AppTheme_Light : R.style.AppTheme);
@@ -50,9 +50,17 @@ public final class App extends Application {
      * unavailable (e.g. removable SD ejected) - getExternalFilesDir() returns null then.
      */
     static File dataDir(Context c) {
+        // cached once per process: dataDir() is read from several places in one sync/boot run
+        // (versionsDir(), BleLog.init(), prefs files...). Re-querying getExternalFilesDir() on every
+        // call could return a different answer if external storage flips availability mid-run,
+        // silently splitting one run's data across two roots. A toggle between runs is still picked
+        // up normally since this cache does not survive process death.
+        if (cachedDataDir != null) return cachedDataDir;
         File ext = c.getExternalFilesDir(null);
-        return ext != null ? ext : c.getFilesDir();
+        File d = ext != null ? ext : c.getFilesDir();
+        return cachedDataDir = d;
     }
+    private static volatile File cachedDataDir;
 
     private static final String[] MIGRATED_SUBDIRS = {"versions", "logs"};
 
@@ -65,6 +73,10 @@ public final class App extends Application {
      * never again even if a copy partially failed (that is reported to logcat, not retried forever).
      */
     private static void migrateToExternalDataDirOnce(Context c) {
+        // deliberately the REAL platform SharedPreferences, not ExtPrefs: this flag (and the
+        // versions/logs copy it guards) must be checkable before anything decides where the
+        // externalized "app" prefs file itself should live, so it cannot depend on dataDir()/ExtPrefs
+        // having already run.
         SharedPreferences prefs = c.getSharedPreferences("app", Context.MODE_PRIVATE);
         if (prefs.getBoolean("migrated_ext_storage_v1", false)) return;
         File ext = c.getExternalFilesDir(null);
@@ -73,9 +85,9 @@ public final class App extends Application {
         for (String name : MIGRATED_SUBDIRS) {
             File from = new File(c.getFilesDir(), name);
             File to = new File(ext, name);
-            if (!from.isDirectory() || to.exists()) continue;   // nothing to move, or already there
+            if (!from.isDirectory()) continue;   // nothing to move
             try {
-                copyRecursive(from, to);
+                copyMerge(from, to);
                 VersionManager.deleteRecursive(from);
             } catch (Exception e) {
                 ok = false;
@@ -85,13 +97,20 @@ public final class App extends Application {
         if (ok) prefs.edit().putBoolean("migrated_ext_storage_v1", true).apply();
     }
 
-    private static void copyRecursive(File src, File dst) throws java.io.IOException {
+    /**
+     * Like copyRecursive, but resumable: a file already present at dst with the same size as src is
+     * assumed to be a leftover of an earlier, interrupted migration and is left alone instead of
+     * skipping the whole subtree (the old `to.exists()` check above used to treat ANY partial copy as
+     * "already fully migrated", permanently stranding the rest of the internal original behind it).
+     */
+    private static void copyMerge(File src, File dst) throws java.io.IOException {
         if (src.isDirectory()) {
             //noinspection ResultOfMethodCallIgnored
             dst.mkdirs();
             File[] kids = src.listFiles();
-            if (kids != null) for (File k : kids) copyRecursive(k, new File(dst, k.getName()));
+            if (kids != null) for (File k : kids) copyMerge(k, new File(dst, k.getName()));
         } else {
+            if (dst.isFile() && dst.length() == src.length()) return;   // already copied
             try (java.io.InputStream in = new java.io.FileInputStream(src);
                  java.io.OutputStream os = new java.io.FileOutputStream(dst)) {
                 byte[] buf = new byte[16384];
@@ -104,7 +123,7 @@ public final class App extends Application {
     /** also called after Settings changed a pref (MainActivity.onResume) */
     static void init(Context c) {
         boolean debug = debuggable(c);
-        SharedPreferences prefs = c.getSharedPreferences("app", Context.MODE_PRIVATE);
+        SharedPreferences prefs = ExtPrefs.get(c, "app");
         BleLog.mirror = debug;   // logcat mirror of the Bluetooth log: debug builds only
         BleLog.init(dataDir(c));   // saved eSIM direct-download log
         // raw APDU data can contain EID / ICCID: recorded by default only in debug builds

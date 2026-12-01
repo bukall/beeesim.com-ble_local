@@ -84,9 +84,19 @@
     handleNotification: function (h) { return t('直连发送通知到 ' + h, 'Sending the notification directly to ' + h); }
   };
 
-  function direct(u, init) {
+  function direct(u, init, origInput) {
     var action = u.searchParams.get('action') || '';
-    var bodyText = init && typeof init.body === 'string' ? init.body : '';
+    if (init && typeof init.body === 'string') return directWithBody(u, action, init.body);
+    // fetch(request) with no second argument: the body lives on the Request object, not on `init`
+    // (which is then undefined/{}). The site only ever calls fetch(url, {body: string}) today, but
+    // treating the Request-object calling style as "body missing" instead of reading it would
+    // silently break the direct-download path if that ever changes.
+    if (origInput && typeof origInput === 'object' && typeof origInput.text === 'function' && origInput.bodyUsed === false) {
+      return origInput.text().then(function (text) { return directWithBody(u, action, text); });
+    }
+    return directWithBody(u, action, '');
+  }
+  function directWithBody(u, action, bodyText) {
     var data = {};
     try { data = JSON.parse(bodyText || '{}'); } catch (e) { return Promise.reject(fail('es9-direct: request body is not JSON')); }
     var host = String(data.smdpAddress || '').trim();
@@ -146,7 +156,7 @@
   window.fetch = function (input, init) {
     var u = parse(input);
     if (isOwnOrigin(u)) {
-      if (EXACT.test(u.pathname)) return direct(u, init || {});
+      if (EXACT.test(u.pathname)) return direct(u, init || {}, input);
       if (LOGGER.test(u.pathname)) {
         if (blockLogger()) return Promise.reject(loggerBlocked(u.pathname + '?' + (u.searchParams.get('action') || '')));
         log('网站上传安装日志到官方（用户已在插件设置里允许）：' + u.pathname);

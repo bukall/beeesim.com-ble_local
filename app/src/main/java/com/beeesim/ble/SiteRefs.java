@@ -84,7 +84,15 @@ final class SiteRefs {
                     else if (!h.isEmpty()) r.external.add(u);
                     continue;
                 }
-                if (u.startsWith("/")) { r.add(u, strong); continue; }
+                if (u.startsWith("/")) {
+                    // unlike the other two branches below (which go through URI.getPath(), which
+                    // already drops any query string), this root-relative form was being kept as a
+                    // raw string - "/ble/x.js?v=1" would then be saved under a filename that
+                    // LocalAssetServer's query-less path lookup can never find offline.
+                    int q = u.indexOf('?');
+                    r.add(q >= 0 ? u.substring(0, q) : u, strong);
+                    continue;
+                }
                 String byDir = URI.create(ORIGIN + curDir).resolve(u).getPath();
                 r.add(byDir, strong);
                 if (!u.startsWith(".")) {

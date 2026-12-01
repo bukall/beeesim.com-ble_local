@@ -57,6 +57,18 @@ public class SiteRefsTest {
                 SiteRefs.critical(List.of("/ble/assets/assets/Page-1.js", "/ble/assets/Page-1.js"), strongOf(r), r.alt, Collections.emptySet()));
     }
 
+    @Test public void queryStringIsStrippedFromEveryBranch() {
+        // a root-relative reference ("/ble/...") must lose a cache-busting "?v=1" just like the
+        // absolute-URL and relative-resolve branches already do via URI.getPath() - otherwise
+        // SiteSync would save "x.js?v=1" on disk while LocalAssetServer looks up "x.js" (no query),
+        // a guaranteed offline 404.
+        SiteRefs.Refs r = SiteRefs.parse("<script src=\"/ble/assets/x.js?v=1\"></script>"
+                + "<link href=\"https://beeesim.com/ble/assets/y.css?v=2\">", "/ble/index.html");
+        assertEquals(Boolean.TRUE, strength(r, "/ble/assets/x.js"));
+        assertEquals(Boolean.TRUE, strength(r, "/ble/assets/y.css"));
+        for (String p : r.paths.keySet()) assertFalse(p, p.contains("?"));
+    }
+
     @Test public void relativeHttpNamedFileIsNotAnUrl_andAboutIsIgnored() {
         SiteRefs.Refs r = SiteRefs.parse("import\"./http-utils.js\";a{background:url(about:blank)}", "/ble/assets/x.js");
         assertEquals(Boolean.TRUE, strength(r, "/ble/assets/http-utils.js"));

@@ -14,9 +14,20 @@ async function run(s) {
   await B.closeOverlay(p);
   await B.disconnect(p);
 
-  // ---- dark mode default
+  // ---- dark mode default: "default" here means the plugin's own default ('oled', see
+  // dark-mode/plugin.json), not whatever the person running this suite had already chosen for
+  // their own app - that setting is now persisted (ExtPrefs, survives app restarts and even
+  // L.startMain({fresh:true})'s am force-stop/start, which does not clear app data). Force it to
+  // the real default before asserting, then restore whatever it was.
+  const modeBefore = await p.ev(`BeeApp.settings('dark-mode').mode`);
+  await p.ev(`BeeApp.darkMode.set('oled').then(() => true)`);
+  await L.sleep(400);
   const theme = await p.ev(`({attr: document.documentElement.getAttribute('data-bee-theme'), bg: getComputedStyle(document.body).backgroundColor})`);
   s.check('dark mode: OLED by default', theme.attr === 'oled' && theme.bg === 'rgb(0, 0, 0)', theme);
+  if (modeBefore != null) {
+    await p.ev(`BeeApp.darkMode.set(${JSON.stringify(modeBefore)}).then(() => true)`).catch(() => {});
+    await L.sleep(300);
+  }   // else it was never explicitly set - leaving it at 'oled' (the real default) is correct, not a side effect
 
   // ---- floating settings button: real finger tap
   await s.step('fab tap', async () => {
@@ -56,6 +67,7 @@ async function run(s) {
 
   // ---- chooser: rows must be stable while RSSI changes
   await s.step('chooser stable rows', async () => {
+    p.close();   // the previous page()/CDP connection (and its adb forward) must not leak
     p = await B.mainPage();
     await B.home(p);
     await p.ev('__t.btCard().click(); true');
@@ -84,6 +96,7 @@ async function run(s) {
 
   // ---- navigation bar follows the theme (native side: JS null must not become the string "null")
   await s.step('navigation bar color', async () => {
+    p.close();
     p = await B.mainPage();
     const mode = await p.ev(`BeeApp.settings('dark-mode').mode || 'oled'`);
     // Java side, read from its debug log: JS null for the status bar must arrive as null
@@ -153,6 +166,7 @@ async function run(s) {
   // ---- A-R5: a launcher shortcut (NEW_TASK|CLEAR_TASK, like the system uses) must not kill the
   // running main screen nor its Bluetooth connection
   await s.step('shortcut keeps main screen + connection', async () => {
+    p.close();
     p = await B.mainPage();
     const dev = await B.connect(p);
     s.check('connected before the shortcut', !!dev, dev);
@@ -170,6 +184,7 @@ async function run(s) {
     s.check('main screen survived (same process + same page)', L.pid() === pid0 && after.mark === mark, { pid0, pid: L.pid(), mark, after });
     s.check('Bluetooth stayed connected', after.connected, after);
     await B.disconnect(p);
+    p.close();   // last page() connection of the suite - nothing reassigns or closes it otherwise
   });
 }
 

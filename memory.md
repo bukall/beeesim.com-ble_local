@@ -35,17 +35,17 @@
 ## 4. 架构速记
 
 - `LocalAssetServer`：`shouldInterceptRequest` 从**当前版本**返回文件；`/ble/__core__/*` → `assets/core`，`/ble/__plugins__/<id>/*` → 插件；返回 index.html 时注入 `window.__BEE_BOOT__` + core + 启用插件。
-- `VersionManager`：内置 `assets/versions/<id>`，下载 `files/versions/<id>`；`app` prefs 的 `active_version`、`dirty`（设置改动后主界面 onResume 重新加载）。
+- `VersionManager`：内置 `assets/versions/<id>`，下载到 App.dataDir()/versions/<id>（外部专属目录，见 README「数据存储位置」）；`app` prefs（现为 ExtPrefs，同目录下 prefs/ 子目录的 JSON 文件）的 `active_version`、`dirty`（设置改动后主界面 onResume 重新加载）。
 - `PluginManager`：内置 `assets/plugins/<id>/plugin.json`，版本专属 `<version>/plugins/<id>/` 覆盖同 id；`compat`(minWeb/maxWeb/versions)。
 - `SiteSync`：App 内同步，先下到 `.tmp-*`，完整后改名为 `<id>`；已存在则提示“已是最新”。关键 js/css 缺失则整体失败。
-- `BleBridge`：扫描引擎（JS 驱动 `startScan/pickDevice`，或原生备用对话框 `requestDevice`）、GATT 串行队列、MTU 517、133 重试一次、日志 `BleLog`（设置 → 蓝牙日志；只有 debug 包同时写 logcat，tag `BeeBLE`；`[eSIM直连]` 行另存 `files/logs/esim.log`）。
+- `BleBridge`：扫描引擎（JS 驱动 `startScan/pickDevice`，或原生备用对话框 `requestDevice`）、GATT 串行队列、MTU 517、133 重试一次、日志 `BleLog`（设置 → 蓝牙日志；只有 debug 包同时写 logcat，tag `BeeBLE`；`[eSIM直连]` 行另存到 App.dataDir()/logs/esim.log（外部专属目录）。
 - 设置页 `assets/shell/settings.*`，主机 `https://app.beesim.local/`，JS 接口 `BeeShell`（ShellBridge）。主题通过 URL `?theme=` 在首屏前设置。
 - 桌面快捷方式：设置、蓝牙日志（`--es page log`，只接受 log/versions/plugins）。SettingsActivity `taskAffinity=""` + `excludeFromRecents`：静态快捷方式固定带 NEW_TASK|CLEAR_TASK，同 affinity 会销毁主界面并断开蓝牙。
 - **桥接安全**：`LocalAssetServer.TOKEN`（每次进程随机）经 `__BEE_BOOT__.token` 给页面，bridge.js 读到闭包后删除；`BleBridge.invoke(token, id, method, args)`；只信任 https 主框架。本站资源不加 ACAO（只有 `site/ext/` 第三方文件加）。`BeeShell` 每个接口先检查 `SettingsActivity.isTrustedPage()`。
 - **页面切换** `MainActivity.onPageStarted` → `ble.close()` + `keepScreenOn(false)`；JS 调用 id 随机起点。
 - **引用解析** `SiteRefs`（纯 Java，JVM 单元测试 `app/src/test/.../SiteRefsTest`，含用真实内置镜像做回归）：强引用（src/href、url()、import/from、显式路径、`__vite__mapDeps`）缺失才致命，裸字符串是弱引用。`tools/mirror.py` 同规则，`tools/test/mirror_rules_test.py`（core 套件会跑）。
 - **es9-direct 插件（eSIM 直连下载，默认关闭）**：网站所有 ES9+ 请求走 `window.fetch('/fetch/v2/plugin/esim/rsp/es9plus/execute.do?action=<fn>', body{smdpAddress, protocol, ...})`，响应信封 `{status, data, msg}`，`handleReasonCode` 读 `data.header.functionExecutionStatus.statusCodeData.reasonCode`。插件 hook fetch → `BeeBLE es9` → `Es9Direct.call`（原生 HTTPS，绕开 CORS；信任系统 CA + `res/raw/esim_ci_roots.pem`），未知 eSIM 接口一律阻止。日志前缀 `[eSIM直连]`，不记录报文内容。
-  - 还会拦截 `/fetch/v1/main/common/logger.do`（网站 uploadLogger：装卡后上传激活码 + EID + ES9+ 报文），设置项 `block_logger` 默认开。宽松 TLS 在下载开始（initiateAuthentication）时就把设置改回 strict，本次下载靠页面内存里的 laxSession（同 host，15 分钟）。严格模式只信任 AndroidCAStore 的 system: 别名 + eSIM CI，不信任 user: CA；连接后检查对端 IP 必须是公网。`[eSIM直连]` 行持久化到 files/logs/esim.log。
+  - 还会拦截 `/fetch/v1/main/common/logger.do`（网站 uploadLogger：装卡后上传激活码 + EID + ES9+ 报文），设置项 `block_logger` 默认开。宽松 TLS 在下载开始（initiateAuthentication）时就把设置改回 strict，本次下载靠页面内存里的 laxSession（同 host，15 分钟）。严格模式只信任 AndroidCAStore 的 system: 别名 + eSIM CI，不信任 user: CA；连接后检查对端 IP 必须是公网。`[eSIM直连]` 行持久化到外部专属目录的 logs/esim.log。
   - 运行的版本不是用户选的（未固定时跟随最新内置版本；固定的版本已不存在）时，插件配置从 `last_active` 继承（VersionManager.carryOverConfig，Application.onCreate 调用，任何入口都先执行），否则直连插件会被悄悄关掉。
   - versions.test 会 setActive（固定版本），整套测试前后原样保存 / 写回 app 与 plugins prefs。
   - 2026-11-25 用户实测：release 包长按桌面图标 → 设置 能打开（release 不导出 SettingsActivity 没影响快捷方式）。
@@ -85,7 +85,7 @@
 ## 6. 测试（tools/test）
 
 - `node tools\test\run.js` 跑全部；`node tools\test\run.js core ui` 跑指定套件；`--install` 先构建安装 debug 包。
-- 套件：`core`（无需手机，Node VM 跑 core + 所有插件加载）、`web`（网页功能，非破坏性）、`ui`（真实点击悬浮按钮/拖动、选择框稳定性、快捷方式主题、返回键）、`versions`（临时推送假旧版本测切换与隔离，结束后删除）、`sync`（App 内同步）、`offline`（关 Wi-Fi + 数据，冷启动 + BLE 读卡，结束必定恢复网络）。
+- 套件：`core`（无需手机，Node VM 跑 core + 所有插件加载）、`web`（网页功能，非破坏性）、`ui`（真实点击悬浮按钮/拖动、选择框稳定性、快捷方式主题、返回键）、`versions`（临时推送假旧版本到外部专属目录测切换与隔离，用 adb push/shell 操作，结束后删除）、`sync`（App 内同步）、`offline`（关 Wi-Fi + 数据，冷启动 + BLE 读卡，结束必定恢复网络）。
 - 结果在 `test-shots/latest/`（json + 截图 + logcat.txt + summary.json），目录已 gitignore。
 - **测试永远不做**：启用/停用/删除 eSIM、添加 eSIM、固件升级、登录、上传日志。
 - 其它工具：`tools/cdp.js`（eval/console/shot 单命令）、`tools/dev.py`（截图/点击/日志）、`tools/pair.py`（截图拼图）、`tools/mirror.py`（电脑端镜像网站为新的内置版本）。

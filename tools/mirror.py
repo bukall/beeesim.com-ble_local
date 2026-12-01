@@ -42,10 +42,14 @@ OUT = None   # tmp site dir, set in main
 
 
 def vkey(v):
-    """numeric version key: "2.3.10" > "2.3.9" (same as VersionManager.compareVersion)"""
+    """numeric version key: "2.3.10" > "2.3.9", and "2.3" == "2.3.0" (same as VersionManager.compareVersion).
+    Padded to a fixed minimum width: a plain variable-length tuple would make Python's own
+    "shorter tuple < longer tuple once the common prefix is equal" rule disagree with Java's
+    "missing trailing segment defaults to 0" rule used by VersionManager.compareVersion."""
     # leading digits of each segment ("6" of "6-beta1"), not all digits concatenated - same fix as
     # VersionManager.parseInt()
-    return tuple(int(re.match(r"\d*", x).group() or 0) for x in str(v).split("."))
+    parts = [int(re.match(r"\d*", x).group() or 0) for x in str(v).split(".")]
+    return tuple(parts) + (0,) * max(0, 6 - len(parts))
 
 
 def fetch(url):

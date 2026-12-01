@@ -243,7 +243,10 @@
   CP.stopNotifications = function () {
     var self = this;
     if (!this.service.device.gatt.connected) return Promise.resolve(this);
-    return call('stopNotify', this._args()).then(function () { return self; }, function () { return self; });
+    // a real failure here must surface as a rejection like startNotifications() above - swallowing
+    // it as success would let a caller believe notifications are off when they are not
+    return call('stopNotify', this._args()).then(function () { return self; },
+      function (e) { throw domErr(e.name || 'NetworkError', e.message); });
   };
   CP.getDescriptor = CP.getDescriptors = function () {
     return Promise.reject(domErr('NotFoundError', 'No Descriptors found in Characteristic.'));
@@ -293,10 +296,22 @@
   };
   bluetooth.getAvailability = function () { return call('availability', []); };
   bluetooth.getDevices = function () {
-    return Promise.resolve(Object.keys(devices).map(function (k) { return devices[k]; }));
+    // defensive copy + filter: callers must not get a live reference into our internal registry
+    // (mutating the returned array/elements must not affect `devices`), and a falsy/half-removed
+    // entry (forget() runs synchronously but a future change could leave a gap mid-iteration)
+    // must never be handed to the page as a usable BluetoothDevice.
+    return Promise.resolve(Object.keys(devices).map(function (k) { return devices[k]; }).filter(Boolean));
   };
   bluetooth.onavailabilitychanged = null;
-  Object.defineProperty(navigator, 'bluetooth', { value: bluetooth, configurable: true, enumerable: true });
+  try {
+    Object.defineProperty(navigator, 'bluetooth', { value: bluetooth, configurable: true, enumerable: true });
+  } catch (e) {
+    // some WebView builds may already have a non-configurable navigator.bluetooth (or ship a real,
+    // sealed implementation) - falling back to a plain assignment keeps the polyfill usable there
+    // instead of the whole core script aborting with an uncaught exception.
+    console.error('[BeeApp] navigator.bluetooth defineProperty failed', e);
+    try { navigator.bluetooth = bluetooth; } catch (e2) { console.error('[BeeApp] navigator.bluetooth assignment failed too', e2); }
+  }
   window.BluetoothDevice = BluetoothDevice;
   window.BluetoothRemoteGATTServer = BluetoothRemoteGATTServer;
   window.BluetoothRemoteGATTService = BluetoothRemoteGATTService;

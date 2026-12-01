@@ -248,7 +248,8 @@ final class SiteSync {
                     byte[] b = fetchRetry(ORIGIN + sp);
                     if (b != null) { save("site" + android.net.Uri.decode(sp), b); l.progress(files, sp); }
                     else failed.add(sp);
-                } catch (IOException e) { failed.add(sp); }
+                } catch (PathEscapeException e) { throw e; }   // same hard-abort as the main crawl loop, not a soft "missing file"
+                catch (IOException e) { failed.add(sp); }
             }
             for (String u : external) {
                 try {
@@ -256,9 +257,14 @@ final class SiteSync {
                     String p = uri.getPath();
                     if (uri.getHost() == null || p == null || p.isEmpty() || p.endsWith("/")) continue;   // not a file
                     byte[] b = fetchRetry(u);
-                    if (b != null) { save("site/ext/" + uri.getHost() + p, b); l.progress(files, u); }
+                    // LocalAssetServer looks this up by Uri.getHost().toLowerCase() (see its "site/ext/"
+                    // branch) - saving with the host's original casing here would silently 404 offline
+                    // for any mixed-/upper-case host, even though the file really was downloaded.
+                    String host = uri.getHost().toLowerCase(Locale.ROOT);
+                    if (b != null) { save("site/ext/" + host + p, b); l.progress(files, u); }
                     else failedExternal.add(u);
-                } catch (Exception e) {
+                } catch (PathEscapeException e) { throw e; }   // same hard-abort as the main crawl loop
+                catch (Exception e) {
                     android.util.Log.w("BeeSync", "external " + u + ": " + e);
                     failedExternal.add(u);
                 }
@@ -281,7 +287,22 @@ final class SiteSync {
                 int repaired = 0;
                 if (!existing.bundled) {
                     try {
-                        repaired = repair(root, existing.dir, root);
+                        // index.html is never content-hashed in its filename (unlike Vite's JS/CSS
+                        // assets, where any content change gets a new name and so is naturally
+                        // re-downloaded by repair() below); repair() also only ever ADDS missing
+                        // files, so a change to index.html alone that leaves the entry script
+                        // reference untouched (meta tags, title, favicon link...) would otherwise be
+                        // kept stale on disk forever behind an "already up to date" message. It was
+                        // already fully re-fetched into `root` above, so just refresh it unconditionally.
+                        File freshIndex = new File(root, "site/ble/index.html");
+                        File targetIndex = new File(existing.dir, "site/ble/index.html");
+                        if (!filesEqual(freshIndex, targetIndex)) {
+                            File tmp = new File(targetIndex.getParentFile(), "index.html.tmp");
+                            copyFileContents(freshIndex, tmp);
+                            if (!tmp.renameTo(targetIndex)) { tmp.delete(); throw new IOException("could not refresh index.html for " + existing.id); }
+                            repaired++;
+                        }
+                        repaired += repair(root, existing.dir, root);
                     } catch (IOException e) {
                         // repair() only ever ADDS files that were missing (existing good files are
                         // skipped via target.exists()), so a failure midway never corrupts what was
@@ -335,9 +356,12 @@ final class SiteSync {
             JSONObject vj = v.toJson();
             vj.put("files", counts[0]);
             vj.put("bytes", counts[1]);
-            try (FileOutputStream os = new FileOutputStream(new File(v.dir, "version.json"))) {
+            File target = new File(v.dir, "version.json");
+            File tmp = new File(v.dir, "version.json.tmp");
+            try (FileOutputStream os = new FileOutputStream(tmp)) {
                 os.write(vj.toString(1).getBytes(StandardCharsets.UTF_8));
             }
+            if (!tmp.renameTo(target)) throw new IOException("could not finalize version.json for " + v.id);
         } catch (Exception e) {
             android.util.Log.w("BeeSync", "could not refresh version.json stats for " + v.id + ": " + e);
         }
@@ -353,6 +377,29 @@ final class SiteSync {
         return new long[]{files, bytes};
     }
 
+    /** byte-for-byte comparison of two small files (index.html only - never the whole site) */
+    private static boolean filesEqual(File a, File b) throws IOException {
+        if (!a.isFile() || !b.isFile() || a.length() != b.length()) return false;
+        try (InputStream ia = new java.io.FileInputStream(a); InputStream ib = new java.io.FileInputStream(b)) {
+            byte[] bufA = new byte[8192], bufB = new byte[8192];
+            int n;
+            while ((n = ia.read(bufA)) > 0) {
+                int read = 0;
+                while (read < n) { int r = ib.read(bufB, read, n - read); if (r < 0) return false; read += r; }
+                if (!java.util.Arrays.equals(java.util.Arrays.copyOf(bufA, n), java.util.Arrays.copyOf(bufB, n))) return false;
+            }
+            return true;
+        }
+    }
+
+    private static void copyFileContents(File src, File dst) throws IOException {
+        try (InputStream in = new java.io.FileInputStream(src); FileOutputStream os = new FileOutputStream(dst)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+        }
+    }
+
     /** copies files that exist under src but not under dst (dst/version.json is left untouched) */
     private static int repair(File src, File dst, File srcRoot) throws IOException {
         int n = 0;
@@ -364,15 +411,23 @@ final class SiteSync {
             if (target.exists() || (src.equals(srcRoot) && f.getName().equals("version.json"))) continue;
             //noinspection ResultOfMethodCallIgnored
             target.getParentFile().mkdirs();
-            try (InputStream in = new java.io.FileInputStream(f); FileOutputStream os = new FileOutputStream(target)) {
+            // write to a sibling temp file and rename into place: a direct write that fails midway
+            // (disk full, I/O error) would otherwise leave a truncated file at `target`, and the
+            // `target.exists()` check above would then skip it forever on every future repair.
+            File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+            try (InputStream in = new java.io.FileInputStream(f); FileOutputStream os = new FileOutputStream(tmp)) {
                 byte[] buf = new byte[16384];
                 int r;
                 while ((r = in.read(buf)) > 0) os.write(buf, 0, r);
             }
+            if (!tmp.renameTo(target)) { tmp.delete(); throw new IOException("could not finalize " + target); }
             n++;
         }
         return n;
     }
+
+    /** save() path-traversal guard tripped: a loud, whole-sync-aborting condition, never just "this one file failed" */
+    private static final class PathEscapeException extends IOException { PathEscapeException(String m) { super(m); } }
 
     private void save(String rel, byte[] data) throws IOException {
         File f = new File(root, rel);
@@ -383,7 +438,7 @@ final class SiteSync {
         String rootCanon = root.getCanonicalPath();
         String fCanon = f.getCanonicalPath();
         if (!fCanon.equals(rootCanon) && !fCanon.startsWith(rootCanon + File.separator))
-            throw new IOException("refusing to save outside the mirror root: " + rel);   // aborts the sync loudly instead of silently dropping a file
+            throw new PathEscapeException("refusing to save outside the mirror root: " + rel);   // aborts the sync loudly instead of silently dropping a file
         //noinspection ResultOfMethodCallIgnored
         f.getParentFile().mkdirs();
         try (FileOutputStream os = new FileOutputStream(f)) { os.write(data); }

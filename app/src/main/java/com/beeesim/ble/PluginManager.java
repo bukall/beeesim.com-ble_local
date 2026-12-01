@@ -51,7 +51,7 @@ final class PluginManager {
     private PluginManager(Context c) {
         ctx = c;
         vm = VersionManager.get(c);
-        sp = c.getSharedPreferences("plugins", Context.MODE_PRIVATE);
+        sp = ExtPrefs.get(c, "plugins");
     }
 
     private Plugin parse(JSONObject m, VersionManager.Version v, String dirName) {
@@ -72,8 +72,10 @@ final class PluginManager {
         p.settingsSchema = m.optJSONArray("settings");
         if (p.settingsSchema == null) p.settingsSchema = new JSONArray();
         JSONArray js = m.optJSONArray("js"), css = m.optJSONArray("css");
-        if (js != null) for (int i = 0; i < js.length(); i++) p.js.add(js.optString(i));
-        if (css != null) for (int i = 0; i < css.length(); i++) p.css.add(css.optString(i));
+        // a JSON null entry must be skipped, not turned into the literal path "null" (optString()
+        // stringifies JSONObject.NULL that way) - that would inject a 404'ing src="null"/href="null"
+        if (js != null) for (int i = 0; i < js.length(); i++) if (!js.isNull(i)) p.js.add(js.optString(i));
+        if (css != null) for (int i = 0; i < css.length(); i++) if (!css.isNull(i)) p.css.add(css.optString(i));
         p.compatible = isCompatible(m.optJSONObject("compat"), v);
         return p;
     }
@@ -218,7 +220,7 @@ final class PluginManager {
     }
 
     private void markDirty() {
-        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("dirty", true).apply();
+        ExtPrefs.get(ctx, "app").edit().putBoolean("dirty", true).apply();
     }
 
     JSONObject toJson(VersionManager.Version v, Plugin p) {

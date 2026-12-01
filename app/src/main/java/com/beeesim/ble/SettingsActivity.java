@@ -95,7 +95,15 @@ public class SettingsActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                if (!HOST.equals(u.getHost())) return null;
+                // returning null here would fall through to the real network for this request -
+                // shouldOverrideUrlLoading below only ever sees top-level navigations, not a
+                // sub-resource load (img/script/css/fetch/XHR, or an iframe's own first request).
+                // This page's own assets never reference any host but our own (checked: no fetch()/
+                // XHR, no non-HOST URL besides the one inert, never-loaded-in-WebView string opened
+                // via B.openUrl() in the system browser) - so denying every other host here turns
+                // "this WebView never reaches the real network" into something the code enforces,
+                // not just something the current asset content happens to never trigger.
+                if (!HOST.equals(u.getHost())) return LocalAssetServer.notFound();
                 if (!"GET".equalsIgnoreCase(r.getMethod())) return null;
                 String path = u.getPath() == null || u.getPath().equals("/") ? "/settings.html" : u.getPath();
                 String asset = "shell" + path;

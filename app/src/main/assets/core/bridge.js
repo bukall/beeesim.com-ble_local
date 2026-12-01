@@ -140,7 +140,10 @@
   // like Chrome, reading needs a user gesture (paste button...): no silent clipboard reads
   var nativeRead = function () {
     var ua = navigator.userActivation;
-    if (ua && !ua.isActive) return Promise.reject(domErr('NotAllowedError', 'Read permission denied.'));
+    // on a WebView old enough to not expose navigator.userActivation at all, there is no way to
+    // verify a gesture was present - failing closed (like Chrome's stated intent above) instead of
+    // silently letting every read through keeps behavior consistent across WebView versions
+    if (!ua || !ua.isActive) return Promise.reject(domErr('NotAllowedError', 'Read permission denied.'));
     return call('readText', []);
   };
   if (navigator.clipboard) {
@@ -182,7 +185,13 @@
   var origDispatch = EventTarget.prototype.dispatchEvent;
   EventTarget.prototype.dispatchEvent = function (ev) {
     if (ev && ev.type === 'click' && this instanceof HTMLAnchorElement && isLocalDownload(this)) {
-      saveUrl(this.href, this.download); return false;
+      // run the real dispatch (capture/target/bubble) so any listener the site itself attached to
+      // this anchor still fires normally - only the browser's own default navigation is suppressed,
+      // not the event's listeners. Previously this returned early and skipped origDispatch entirely.
+      try { ev.preventDefault(); } catch (e) {}
+      var r = origDispatch.apply(this, arguments);
+      saveUrl(this.href, this.download);
+      return r;
     }
     return origDispatch.apply(this, arguments);
   };

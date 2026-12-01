@@ -65,7 +65,7 @@ final class VersionManager {
     private VersionManager(Context c) {
         ctx = c;
         am = c.getAssets();
-        prefs = c.getSharedPreferences("app", Context.MODE_PRIVATE);
+        prefs = ExtPrefs.get(c, "app");
         scanAssets("versions");
         scanAssets("plugins");
         scanAssets("core");
@@ -283,9 +283,14 @@ final class VersionManager {
         // switched away in Settings but the main page still runs it until it reloads
         if (id.equals(inUse)) return false;
         boolean ok = deleteRecursive(v.dir);
-        // even a partial delete makes the version unusable (index.html may be gone): drop its config,
-        // but report the failure so the UI does not claim success
-        PluginManager.get(ctx).dropVersionState(id);
+        // list()/readDownloaded() only ever surfaces a downloaded version while its index.html still
+        // exists; a partial delete that happens to leave index.html behind (some unrelated locked
+        // file elsewhere under v.dir failed to delete) would otherwise still show the version to the
+        // user with its plugin config already wiped. Only drop the config once the version is really
+        // gone from the user's point of view, not merely because SOME delete attempt failed.
+        if (!new File(v.dir, "site/ble/index.html").isFile()) {
+            PluginManager.get(ctx).dropVersionState(id);
+        }
         if (!ok) android.util.Log.w("BeeVersions", "could not delete everything in " + v.dir);
         return ok;
     }

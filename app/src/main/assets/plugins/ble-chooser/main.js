@@ -77,6 +77,11 @@
     var host = document.createElement('div');
     host.setAttribute('data-bee-chooser', '');
     host.setAttribute('data-theme', App.theme || 'light');
+    // dark-mode (or the system) can change the theme while the chooser is open (device unlocked
+    // mid-scan, scheduled dark mode...); without this the sheet would be stuck in whatever theme
+    // was active the moment it was built, unlike the rest of the shell which reacts live.
+    var onTheme = function (t) { host.setAttribute('data-theme', t || 'light'); };
+    App.on('theme', onTheme);
     var root = host.attachShadow({ mode: 'open' });
     root.innerHTML = '<style>' + CSS + '</style>' +
       '<div class="wrap"><div class="mask"></div><div class="sheet" role="dialog" aria-modal="true">' +
@@ -155,6 +160,7 @@
       },
       close: function () {
         wrap.classList.remove('open');
+        App.off('theme', onTheme);
         setTimeout(function () { host.remove(); }, 320);
       }
     };
@@ -214,7 +220,16 @@
             autoTimer = setTimeout(function () { pick(d.id); }, 900);
           }
         }
-        function onStop() { if (!finished) { ui.scanning = false; ui.render(found); ui.setScanning(false, Object.keys(found).length); } }
+        function onStop(d) {
+          if (finished) return;
+          ui.scanning = false;
+          ui.render(found);
+          var reason = d && d.reason;
+          // BleBridge.stopScanEngine() reports a real failure as "error <code>" - anything else
+          // (timeout/restart/replaced/picked/rescan/close) is a normal stop, not a search failure
+          if (reason && reason.indexOf('error') === 0) ui.setError(reason);
+          else ui.setScanning(false, Object.keys(found).length);
+        }
         function start() {
           ui.setScanning(true, 0);
           ui.render(found);

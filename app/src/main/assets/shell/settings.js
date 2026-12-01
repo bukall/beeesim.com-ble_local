@@ -58,10 +58,13 @@
   }
   var modalClose = null;
   function row(o) {
+    // title/sub/value escaped here once and for all: every call site used to have to remember to
+    // esc() its own dynamic data (most did, a few single-origin static-string calls did not need
+    // to) - a single future call site with user/device data and no esc() would be an XSS otherwise.
     return '<div class="row' + (o.tap ? ' tap' : '') + (o.cls ? ' ' + o.cls : '') + (o.icon ? '' : ' noicon') + '"' + (o.tap ? ' data-go="' + esc(o.tap) + '"' : '') + (o.act ? ' data-act="' + esc(o.act) + '"' : '') + '>' +
       (o.icon ? '<div class="ic ' + (o.color || 'b') + '">' + o.icon + '</div>' : '') +
-      '<div class="rt"><b>' + o.title + '</b>' + (o.sub ? '<small>' + o.sub + '</small>' : '') + '</div>' +
-      (o.value != null ? '<span class="rv">' + o.value + '</span>' : '') +
+      '<div class="rt"><b>' + esc(o.title) + '</b>' + (o.sub ? '<small>' + esc(o.sub) + '</small>' : '') + '</div>' +
+      (o.value != null ? '<span class="rv">' + esc(o.value) + '</span>' : '') +
       (o.toggle ? '<button class="tg" role="switch" data-pref="' + o.toggle + '" aria-checked="' + !!o.on + '"></button>' : '') +
       (o.tap || o.act ? ICON.chev : '') + '</div>';
   }
@@ -92,7 +95,7 @@
       '</div>' + (mode === 'off' ? '<div class="note" style="margin:0 14px 12px">“暗黑模式”插件在当前版本已停用，选择主题将自动启用它。</div>' : '') + '</div>' +
 
       '<div class="gt">源码版本</div><div class="group">' +
-      row({ icon: ICON.layers, color: 'p', title: '版本管理', sub: '当前 v' + esc(a.webVersion) + ' · ' + (a.source === 'bundled' ? '内置' : '已下载') + ' · 共 ' + (st.versions || []).length + ' 个版本', tap: 'versions' }) +
+      row({ icon: ICON.layers, color: 'p', title: '版本管理', sub: '当前 v' + a.webVersion + ' · ' + (a.source === 'bundled' ? '内置' : '已下载') + ' · 共 ' + (st.versions || []).length + ' 个版本', tap: 'versions' }) +
       row({ icon: ICON.sync, color: 'g', title: '同步网页最新版', sub: '从 beeesim.com/ble 下载为新版本，旧版本保留可切换', act: 'sync' }) +
       '</div>' +
 
@@ -113,9 +116,9 @@
       '</div>' +
 
       '<div class="gt">关于</div><div class="group">' +
-      row({ icon: ICON.info, color: 'k', title: 'App 版本', value: esc(app.versionName) + ' (' + esc(app.versionCode) + ')' }) +
-      row({ icon: ICON.globe, color: 'k', title: '浏览器内核', sub: esc(app.webview) }) +
-      row({ icon: ICON.info, color: 'k', title: '设备', sub: esc(app.model) + ' · Android ' + esc(app.android) }) +
+      row({ icon: ICON.info, color: 'k', title: 'App 版本', value: app.versionName + ' (' + app.versionCode + ')' }) +
+      row({ icon: ICON.globe, color: 'k', title: '浏览器内核', sub: app.webview }) +
+      row({ icon: ICON.info, color: 'k', title: '设备', sub: app.model + ' · Android ' + app.android }) +
       row({ icon: ICON.globe, color: 'b', title: '网页版', sub: 'https://beeesim.com/ble/', act: 'openSite' }) +
       '</div><div class="note">修改会在返回主界面后自动生效。网页源码保持原样，所有扩展功能均以插件形式注入。</div>';
 
@@ -150,7 +153,7 @@
       var t = e.target.closest('button'); if (!t) return;
       var use = t.getAttribute('data-use'), del = t.getAttribute('data-del'), plug = t.getAttribute('data-plug');
       if (use) confirmBox({ title: '切换源码版本', text: '切换到该版本后，网页会重新加载，并使用该版本自己的插件配置。', ok: '切换' }).then(function (ok) {
-        if (ok) { B.activate(use); toast('已切换，返回后生效'); pageVersions(); }
+        if (ok) { toast(B.activate(use) ? '已切换，返回后生效' : '切换失败：该版本可能已被删除'); pageVersions(); }
       });
       if (del) confirmBox({ title: '删除版本', text: '将删除该版本的离线文件和它的插件配置，此操作不可恢复。', ok: '删除', danger: true }).then(function (ok) {
         if (ok) { toast(B.remove(del) ? '已删除' : '没有删除：内置版本、正在使用的版本（主界面重新加载后可删），或文件删除失败'); pageVersions(); }
@@ -308,8 +311,11 @@
   function startSync() {
     if (st.syncing) return toast('同步正在进行中');
     syncState = '正在连接 beeesim.com …';
-    if (!B.sync()) toast('同步正在进行中');
-    st.syncing = true;
+    // B.sync() returning false means a sync was ALREADY running natively and this call did not
+    // start a new one (see ShellBridge.sync() javadoc) - st.syncing must not be set from this call
+    // in that case, or this page would believe it owns a sync that it never started.
+    if (B.sync()) st.syncing = true;
+    else toast('同步正在进行中');
     if (location.hash !== '#versions') go('versions'); else pageVersions();
   }
 
@@ -388,7 +394,7 @@
         if (location.hash === '#versions') pageVersions();
         if (d.existed) { toast(d.message); return; }
         confirmBox({ title: '同步完成', text: d.message + '。是否立即切换到新版本？旧版本仍会保留，可随时切回。', ok: '切换到新版本', cancel: '稍后' }).then(function (ok) {
-          if (ok) { B.activate(d.id); toast('已切换，返回后生效'); }
+          if (ok) { toast(B.activate(d.id) ? '已切换，返回后生效' : '切换失败：该版本可能已被删除'); }
           if (location.hash === '#versions') pageVersions(); else render();
         });
       }

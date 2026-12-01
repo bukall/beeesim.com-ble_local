@@ -31,15 +31,21 @@ const DEVICE = new Set(['web', 'ui', 'versions', 'sync', 'offline']);
     L.clearLog();
   }
   const reports = [];
-  for (const n of suites) {
-    const file = path.join(__dirname, n + '.test.js');
-    if (!fs.existsSync(file)) { console.log('missing suite file', file); process.exit(2); }
-    reports.push(await L.runSuite(n, require(file)));
-  }
   const onDevice = suites.some(n => DEVICE.has(n));
-  if (onDevice) {
-    fs.writeFileSync(path.join(L.OUT, 'logcat.txt'), L.logcat());
-    L.restoreScreen();
+  try {
+    for (const n of suites) {
+      const file = path.join(__dirname, n + '.test.js');
+      if (!fs.existsSync(file)) { console.log('missing suite file', file); process.exit(2); }
+      reports.push(await L.runSuite(n, require(file)));
+    }
+  } finally {
+    // an uncaught exception from a suite (one escaping its own try/finally, or a bug in the
+    // runner itself) must not skip undoing wakeAndUnlock()'s screen/stay-awake change - leaving
+    // the device awake-while-charging is a persistent, easy-to-miss side effect on the user's phone
+    if (onDevice) {
+      fs.writeFileSync(path.join(L.OUT, 'logcat.txt'), L.logcat());
+      L.restoreScreen();
+    }
   }
   const pass = reports.reduce((a, r) => a + r.pass, 0), total = reports.reduce((a, r) => a + r.total, 0);
   const summary = { date: new Date().toISOString(), pass, total, suites: reports.map(r => ({ suite: r.suite, pass: r.pass, total: r.total, seconds: r.seconds, failed: r.results.filter(x => !x.ok).map(x => x.name) })) };

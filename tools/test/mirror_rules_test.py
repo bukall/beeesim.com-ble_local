@@ -72,6 +72,15 @@ class Rules(unittest.TestCase):
             self.assertGreaterEqual(len(ok), 15, v)
 
 
+    def test_vkey_matches_java_compareVersion_on_unequal_length(self):
+        # Java's compareVersion pads a missing trailing segment with 0, so "2.3" == "2.3.0" there;
+        # a plain variable-length Python tuple would instead rank the shorter one as strictly less
+        # (tuple comparison treats a missing element as "less", not "equal to zero").
+        self.assertEqual(M.vkey("2.3"), M.vkey("2.3.0"))
+        self.assertEqual(M.vkey("2.3.0.0"), M.vkey("2.3"))
+        self.assertLess(M.vkey("2.3.9"), M.vkey("2.3.10"))
+        self.assertLess(M.vkey("2.3"), M.vkey("2.4"))
+
 if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     sys.exit(0 if r.wasSuccessful() and r.testsRun > 0 else 1)

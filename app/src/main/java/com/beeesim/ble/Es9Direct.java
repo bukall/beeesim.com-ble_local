@@ -90,7 +90,11 @@ final class Es9Direct {
             if (b0 == 0 || b0 >= 224) return false;                     // "this network", multicast / reserved
             if (b0 == 100 && (b1 & 0xC0) == 64) return false;          // 100.64/10 CGNAT
             if (b0 == 198 && (b1 == 18 || b1 == 19)) return false;     // benchmarking
-            if (b0 == 192 && b1 == 0 && (b[2] & 0xff) == 0) return false;
+            if (b0 == 192 && b1 == 0 && (b[2] & 0xff) == 0) return false;      // IETF protocol assignments 192.0.0.0/24
+            if (b0 == 192 && b1 == 0 && (b[2] & 0xff) == 2) return false;      // TEST-NET-1 192.0.2.0/24 (RFC 5737, never publicly routed)
+            if (b0 == 198 && b1 == 51 && (b[2] & 0xff) == 100) return false;   // TEST-NET-2 198.51.100.0/24
+            if (b0 == 203 && b1 == 0 && (b[2] & 0xff) == 113) return false;    // TEST-NET-3 203.0.113.0/24
+            if (b0 == 192 && b1 == 88 && (b[2] & 0xff) == 99) return false;    // 192.88.99.0/24, deprecated 6to4 relay anycast (RFC 7526)
         } else if (b.length == 16) {
             if ((b[0] & 0xfe) == 0xfc) return false;                    // fc00::/7 unique local
         }
@@ -144,6 +148,7 @@ final class Es9Direct {
         JSONObject r = new JSONObject();
         long t0 = SystemClock.elapsedRealtime();
         List<String> chain = new ArrayList<>();
+        HttpsURLConnection c = null;   // declared outside the try so the finally below can always disconnect it
         try {
             r.put("host", host).put("action", action);
             if (!isValidHost(host)) throw new IllegalArgumentException("invalid SM-DP+ address: " + host);
@@ -152,7 +157,7 @@ final class Es9Direct {
             byte[] body = toEs9Body(action, siteBody).getBytes(StandardCharsets.UTF_8);
             BleLog.i(TAG + "→ " + host + " " + action + " (" + body.length + " B, " + proto + (relaxed ? ", TLS 宽松" : "") + ")");
 
-            HttpsURLConnection c = (HttpsURLConnection) new URL("https://" + host + "/gsma/rsp2/es9plus/" + action).openConnection();
+            c = (HttpsURLConnection) new URL("https://" + host + "/gsma/rsp2/es9plus/" + action).openConnection();
             URL url = c.getURL();
             // DNS rebinding / internal names: refuse a non-public peer address. Checked on the connected
             // socket (the address really used), before any TLS byte is sent. With a system proxy the
@@ -161,7 +166,26 @@ final class Es9Direct {
                     ? java.util.Collections.emptyList() : java.net.ProxySelector.getDefault().select(url.toURI());
             // an empty list (selector configured but returned no choice) is treated the same as DIRECT
             boolean direct = proxies.isEmpty() || proxies.get(0).type() == java.net.Proxy.Type.DIRECT;
+            if (direct) {
+                // resolve and check BEFORE opening any socket, not only after: PublicPeerFactory's
+                // guard() below runs on the already-connected plain socket, so without this a LAN
+                // TCP handshake (connect/refuse/timeout - a port probe) would already have happened
+                // by the time a non-public address is caught. A DNS answer can still change between
+                // this resolve and the real connect (TOCTOU); guard() stays as the second, authoritative
+                // check on the socket that is actually used.
+                String hostOnly = host.contains(":") ? host.substring(0, host.indexOf(':')) : host;
+                for (java.net.InetAddress ia : java.net.InetAddress.getAllByName(hostOnly)) {
+                    if (!isPublicAddress(ia)) throw new IOException("SM-DP+ address resolves to a non-public IP " + ia.getHostAddress() + " - refused");
+                }
+            }
             c.setSSLSocketFactory(new PublicPeerFactory(sslContext(ctx, relaxed, chain).getSocketFactory(), direct));
+            if (relaxed) {
+                // the TrustManager above already skips the certificate chain entirely in relaxed
+                // mode; HttpsURLConnection's own DEFAULT HostnameVerifier still runs independently of
+                // it and would reject a mismatched-SAN cert anyway, silently re-adding exactly the
+                // native-layer restriction README.md says relaxed mode does not impose.
+                c.setHostnameVerifier((hostname, session) -> true);
+            }
             c.setConnectTimeout(CONNECT_TIMEOUT_MS);
             c.setReadTimeout(READ_TIMEOUT_MS);
             c.setUseCaches(false);
@@ -177,7 +201,6 @@ final class Es9Direct {
             int code = c.getResponseCode();
             String text;
             try (InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream()) { text = read(in); }
-            finally { c.disconnect(); }
             long ms = SystemClock.elapsedRealtime() - t0;
             r.put("http", code).put("body", text).put("ms", ms);
             BleLog.i(TAG + "← " + action + " HTTP " + code + " " + summary(text) + " " + text.length() + " B " + ms + " ms");
@@ -191,6 +214,10 @@ final class Es9Direct {
             BleLog.e(TAG + "✗ " + host + " " + action + " " + e.getClass().getSimpleName() + ": " + BleBridge.msg(e)
                     + (e.getCause() != null ? " ← " + BleBridge.msg(e.getCause()) : "") + " (" + ms + " ms)");
             for (String s : chain) BleLog.e(TAG + "  证书链 " + s);
+        } finally {
+            // moved out of the inner try: a write-body or getResponseCode() failure used to skip
+            // disconnect() entirely, leaking the connection until GC finalizes it
+            if (c != null) c.disconnect();
         }
         return r;
     }

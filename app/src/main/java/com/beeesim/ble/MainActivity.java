@@ -95,7 +95,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        prefs = getSharedPreferences("app", MODE_PRIVATE);
+        prefs = ExtPrefs.get(this, "app");
         prefs.edit().putBoolean("dirty", false).apply();
         // log / debugging switches: App.init (Application.onCreate)
         // before anything reads the active version (window theme, asset server)
@@ -110,7 +110,10 @@ public class MainActivity extends Activity {
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
-        s.setAllowContentAccess(true);
+        // nothing this app serves or links to is a content:// URI (file picker results go through
+        // MediaStore/ContentResolver in Java, never loaded back into the WebView); disabling this
+        // shrinks the attack surface with no loss of functionality.
+        s.setAllowContentAccess(false);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setTextZoom(100);
@@ -406,6 +409,10 @@ public class MainActivity extends Activity {
                 if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(view);
                 view.destroy();
             }
+            // the Activity instance (and its lifecycle callbacks) survives until recreate() finishes
+            // tearing it down; null the field so onSaveInstanceState/onPause/onDestroy below do not
+            // call any method on this now-destroyed WebView (that is undefined behavior per the SDK).
+            webView = null;
             if (now - lastRendererGone < 15_000) {
                 // gone again right after a restart (crashed or killed): stop the loop instead of
                 // recreating forever
@@ -529,7 +536,11 @@ public class MainActivity extends Activity {
             }
             ContentValues done = new ContentValues();
             done.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            getContentResolver().update(uri, done, null, null);
+            int updated = getContentResolver().update(uri, done, null, null);
+            if (updated != 1) {
+                try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) { }
+                throw new java.io.IOException("could not finalize MediaStore entry " + uri);
+            }
             String actual = safe;
             try (android.database.Cursor c = getContentResolver().query(uri, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
                 if (c != null && c.moveToFirst() && c.getString(0) != null) actual = c.getString(0);
@@ -542,13 +553,27 @@ public class MainActivity extends Activity {
             File dir = new File(base, "BeeSIM");
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
-            File f = new File(dir, safe);
+            File f = uniqueFile(dir, safe);   // MediaStore (Android 10+) dedupes names on its own; this path must do it too
             try (FileOutputStream os = new FileOutputStream(f)) { os.write(data); }
             where = f.getAbsolutePath();
         }
         final String msg = (Build.VERSION.SDK_INT >= 29 ? t("已保存：", "Saved: ") : t("已保存到 App 目录：", "Saved to the app folder: ")) + where;
         runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
         return where;
+    }
+
+    /** "name (1).ext", "name (2).ext", ... - same disambiguation MediaStore itself does on Android 10+ */
+    private static File uniqueFile(File dir, String name) {
+        File f = new File(dir, name);
+        if (!f.exists()) return f;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 1; i < 10_000; i++) {
+            f = new File(dir, base + " (" + i + ")" + ext);
+            if (!f.exists()) return f;
+        }
+        return f;
     }
 
     // ------------------------------------------------------------------ Bluetooth permissions / state
@@ -666,13 +691,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        webView.saveState(outState);
+        if (webView != null) webView.saveState(outState);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (webView == null) return;   // torn down by onRenderProcessGone(); recreate() is already under way
         webView.onResume();
+        if (prefs.getBoolean("clear_main_webview_cache", false)) {
+            // "clear web data" in Settings runs in a different WebView (ShellBridge there has no
+            // reference to this one): it sets this flag instead so the main page's own HTTP/JS
+            // cache is actually wiped too, not just the settings page's.
+            prefs.edit().putBoolean("clear_main_webview_cache", false).apply();
+            webView.clearCache(true);
+        }
         if (prefs.getBoolean("dirty", false)) {
             prefs.edit().putBoolean("dirty", false).apply();
             App.init(this);
@@ -688,7 +721,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        webView.onPause();
+        if (webView != null) webView.onPause();
         super.onPause();
     }
 

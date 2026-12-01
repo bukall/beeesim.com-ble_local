@@ -51,7 +51,7 @@ final class ShellBridge {
         web = w;
         vm = VersionManager.get(a);
         pm = PluginManager.get(a);
-        app = a.getSharedPreferences("app", Context.MODE_PRIVATE);
+        app = ExtPrefs.get(a, "app");
         SiteSync.attach(syncListener);
     }
 
@@ -142,11 +142,12 @@ final class ShellBridge {
     }
 
     @JavascriptInterface
-    public void activate(String vid) {
-        if (!act.isTrustedPage()) return;
-        if (vm.get(vid) == null) return;
+    public boolean activate(String vid) {
+        if (!act.isTrustedPage()) return false;
+        if (vm.get(vid) == null) return false;   // caller must not claim success for a version that no longer exists
         vm.setActive(vid);
         act.applyTheme();
+        return true;
     }
 
     @JavascriptInterface
@@ -176,6 +177,9 @@ final class ShellBridge {
         if (!act.isTrustedPage()) return;
         main.post(() -> {
             web.clearCache(true);
+            // this clears the settings page's OWN WebView; the main page lives in a different
+            // Activity/WebView that only sees "dirty" on its next onResume() (see MainActivity)
+            app.edit().putBoolean("clear_main_webview_cache", true).apply();
             app.edit().putBoolean("dirty", true).apply();
             Toast.makeText(act, I18n.t("网页缓存已清除", "Web cache cleared"), Toast.LENGTH_SHORT).show();
         });
@@ -186,13 +190,14 @@ final class ShellBridge {
         if (!act.isTrustedPage()) return;
         main.post(() -> {
             WebStorage.getInstance().deleteAllData();
-            // removeAllCookies() is async; flushing before it reports done can persist a cookie
-            // store that hasn't actually been cleared yet, so some cookies could survive a restart.
-            CookieManager.getInstance().removeAllCookies(done -> CookieManager.getInstance().flush());
             web.clearCache(true);
+            app.edit().putBoolean("clear_main_webview_cache", true).apply();   // see MainActivity.onResume()
             BleLog.clearEsim();   // the saved eSIM direct-download log (SM-DP+ hosts, times) goes with the web data
-            app.edit().putBoolean("dirty", true).apply();
-            Toast.makeText(act, I18n.t("网页数据已清除（登录状态、蓝牙设置、eSIM 直连日志等已重置）", "Web data cleared (login, Bluetooth settings, eSIM direct log… were reset)"), Toast.LENGTH_LONG).show();
+            CookieManager.getInstance().removeAllCookies(done -> {
+                CookieManager.getInstance().flush();
+                app.edit().putBoolean("dirty", true).apply();
+                main.post(() -> Toast.makeText(act, I18n.t("网页数据已清除（登录状态、蓝牙设置、eSIM 直连日志等已重置）", "Web data cleared (login, Bluetooth settings, eSIM direct log… were reset)"), Toast.LENGTH_LONG).show());
+            });
         });
     }
 
