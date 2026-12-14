@@ -33,7 +33,8 @@
   var OK_STATUS = /^Executed-(Success|WithWarning)$/;
   function S() { return App.settings(ID); }
   function t(a, b) { return zh ? a : b; }
-  function log(m) { App.log('[eSIM直连] ' + m); }
+  // saved with the eSIM log (native checks this plugin is on); plain page log only as a fallback
+  function log(m) { App.native.call('esimLog', [m]).catch(function () { App.log('[es9-direct] ' + m); }); }
   // progress toasts can be switched off; errors and security warnings are always shown
   function show(m) { App.native.call('toast', [m]).catch(function () { App.toast(m, 3000); }); }
   function toast(m) { if (S().toast !== false) show(m); }

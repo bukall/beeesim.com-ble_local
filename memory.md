@@ -9,7 +9,7 @@
 - 内核：Android System WebView（Chromium）。需要蓝牙 + 网络权限（另有相机、亮屏、振动）。
 - **网页源码绝不修改**：`assets/versions/<id>/site/` 下的文件保持下载原样，方便随时从网页端同步新版。所有扩展（暗黑、蓝牙界面、设置入口、美化…）都以**插件**形式在运行时注入。
 - **插件配置按源码版本隔离**：键为 `<版本id>|<插件id>|enabled/settings`（`ExtPrefs` 的 `plugins`，即外部目录 `prefs/plugins.json`）。新同步的版本继承当前版本的配置。
-- **所有文件数据存在外部专属目录**：`getExternalFilesDir(null)`（即 `/storage/emulated/0/Android/data/com.beeesim.ble.offline/files`），无需 root、无需任何存储权限即可读写，用户也能直接用文件管理器访问。已下载网页版本（`App.dataDir()/versions`）、蓝牙/eSIM 日志（`App.dataDir()/logs`）都在这里；取不到时（极少见，如外置卡被拔出）回退到内部存储 `getFilesDir()`。内部存储里还剩的旧数据（老版本留下的、或外部存储临时不可用时写下的）每次冷启动在 `App.onCreate` 搬到外部目录、搬完即删（`migrateToExternalDataDirOnce`，不用标志位）。设置开关也在外部目录（`ExtPrefs`，`prefs/*.json`），旧 `shared_prefs/*.xml` 导入后删除——内部存储不留任何 App 数据。
+- **所有文件数据存在外部专属目录**：`getExternalFilesDir(null)`（即 `/storage/emulated/0/Android/data/com.beeesim.ble.offline/files`），无需 root、无需任何存储权限即可读写，用户也能直接用文件管理器访问。已下载网页版本（`App.dataDir()/versions`）、蓝牙/eSIM 日志（`App.dataDir()/logs`）、设置（`ExtPrefs`，`prefs/*.json`）都在这里。取不到时（极少见，如外置卡被拔出）那一次运行回退到内部存储 `getFilesDir()`；之后每次冷启动 `App.migrateToExternalDataDirOnce`（不用标志位）把内部还剩的 `versions/`、`logs/` 合并到外部再删（外部已有文件不覆盖，`*.log` 追加），`ExtPrefs` 把内部的 `prefs/*.json` 按键合并（外部值优先）再删，旧 `shared_prefs/<名称>.xml` 只在 JSON 不存在时导入一次、写好后删除。所以内部存储只在回退期间短暂存放 App 数据；系统 WebView 自己的数据（Cookie、localStorage、缓存、`WebViewChromiumPrefs.xml`）不受 App 控制，始终在内部。
 - 设置里必须能**切换源码版本**（网页更新后可退回旧版），旧版本保留；内置版本不可删除。
 - 暗黑模式默认 **OLED 纯黑**。
 - 回复用户一律简体中文。
@@ -45,7 +45,7 @@
 - **页面切换** `MainActivity.onPageStarted` → `ble.close()` + `keepScreenOn(false)`；JS 调用 id 随机起点。
 - **引用解析** `SiteRefs`（纯 Java，JVM 单元测试 `app/src/test/.../SiteRefsTest`，含用真实内置镜像做回归）：强引用（src/href、url()、import/from、显式路径、`__vite__mapDeps`）缺失才致命，裸字符串是弱引用。`tools/mirror.py` 同规则，`tools/test/mirror_rules_test.py`（core 套件会跑）。
 - **es9-direct 插件（eSIM 直连下载，默认关闭）**：网站所有 ES9+ 请求走 `window.fetch('/fetch/v2/plugin/esim/rsp/es9plus/execute.do?action=<fn>', body{smdpAddress, protocol, ...})`，响应信封 `{status, data, msg}`，`handleReasonCode` 读 `data.header.functionExecutionStatus.statusCodeData.reasonCode`。插件 hook fetch → `BeeBLE es9` → `Es9Direct.call`（原生 HTTPS，绕开 CORS；信任系统 CA + `res/raw/esim_ci_roots.pem`），未知 eSIM 接口一律阻止。日志前缀 `[eSIM直连]`，不记录报文内容。
-  - 还会拦截 `/fetch/v1/main/common/logger.do`（网站 uploadLogger：装卡后上传激活码 + EID + ES9+ 报文），设置项 `block_logger` 默认开。宽松 TLS 在下载开始（initiateAuthentication）时就把设置改回 strict，本次下载靠页面内存里的 laxSession（同 host，15 分钟）。严格模式只信任 AndroidCAStore 的 system: 别名 + eSIM CI，不信任 user: CA；连接后检查对端 IP 必须是公网。`[eSIM直连]` 行持久化到外部专属目录的 logs/esim.log。
+  - 还会拦截 `/fetch/v1/main/common/logger.do`（网站 uploadLogger：装卡后上传激活码 + EID + ES9+ 报文），设置项 `block_logger` 默认开。宽松 TLS 在下载开始（initiateAuthentication）时就把设置改回 strict，本次下载靠页面内存里的 laxSession（同 host，15 分钟）；relaxed 时原生同时放行 HostnameVerifier。严格模式只信任 AndroidCAStore 的 system: 别名 + eSIM CI，不信任 user: CA。对端必须是公网：直连时连接前先 DNS 解析检查、连接后在 socket 上复核（`isPublicAddress` 覆盖私网/CGNAT/文档段/ULA，NAT64、6to4、IPv4 兼容地址按内嵌 IPv4 判断，Teredo 拒绝）；走系统代理时无法检查（代理协议限制）。插件日志经 `esimLog` 持久化到外部专属目录的 logs/esim.log。
   - 运行的版本不是用户选的（未固定时跟随最新内置版本；固定的版本已不存在）时，插件配置从 `last_active` 继承（VersionManager.carryOverConfig，Application.onCreate 调用，任何入口都先执行），否则直连插件会被悄悄关掉。
   - versions.test 会 setActive（固定版本），整套测试前后原样保存 / 写回 app 与 plugins prefs。
   - 2026-11-25 用户实测：release 包长按桌面图标 → 设置 能打开（release 不导出 SettingsActivity 没影响快捷方式）。
@@ -81,6 +81,11 @@
 - 默认字符串资源是英文（values），中文在 values-zh。
 - 真机测试必须先解锁手机：锁屏时 adb 点击无效、WebView 停止渲染，CDP 调用会超时（测试会干净地失败，不会卡住）。
 - 电脑休眠会让远程会话断开、写文件授权失败，长任务前把睡眠设为“从不”。
+- **双份数据不能“较新者胜”**：外部存储不可用的那次运行读不到真实设置，只会写出一份**更新但为空**的内部副本；合并必须按键、外部优先（ExtPrefs）。同理“读不出来就用默认值并立刻回写”会把损坏文件永久清空：先改名留底（`.bad-<时间>`）再继续。
+- **“大小相同 = 已复制完”只对不变的文件成立**：迁移续传时外部文件可能已被 App 改过/追加过（esim.log、version.json）。现在：复制走临时文件 + rename（所以已存在的目标一定完整）→ 已存在就不覆盖，`*.log` 追加合并。
+- **日志落盘按通道判断，不按文本判断**：曾用 `contains("[eSIM直连]")` 决定是否写 esim.log，页面文本和 BLE 设备名都能伪造；第七轮在页面入口替换标签后又把 es9-direct 插件自己的日志也挡掉了（回归）。现在只有 `BleLog.esim*` / `esimLog` 通道落盘。
+- 测试时用户自己的持久化设置会影响断言（主题、ble-chooser 的“自动连接上次设备”会在 0.9 秒后自动关掉选择框）：测试要先把相关设置设成已知值，结束后恢复。
+- **测试数据别留在用户手机上**：对着真机注入的测试日志行/设置要在结束时清掉或还原。
 
 ## 6. 测试（tools/test）
 
@@ -98,6 +103,7 @@
 - 1.2.0：新增 es9-direct 插件（eSIM 直连下载，默认关闭）。
 - 1.2.0：两位评审员（A 33 条、B 41 条）全部问题修复：同步完整性、BLE 生命周期（可取消重试、页面切换复位、超时迟到回调）、null 语义、桥接令牌/CORS/intent 加固、日志注入、性能缓存、测试假阳性与挂起等；正式签名改为读 keystore.properties（2026-11-25）。
 - 1.2.0：第三批多位评审员（temp.md，合计 60+ 条，含大量重复）全部问题核实修复，含：同步路径穿越/原子性/版本号识别失败兜底、离线隔离（LocalAssetServer 读取失败不再落到真实网络）、WebView 渲染进程崩溃清理、依赖校验元数据补全、mirror.py 与 App 内同步规则对齐、桥接 Promise 挂起/静默失败、Web Bluetooth 属性校验、es9-direct 域名/sendBeacon 拦截范围、悬浮按钮边界、iframe 导航策略等；数据目录迁移到外部专属存储 `Android/data/<package>/files`；memory.md 隐私泄露清理并 force-push 覆盖远端历史（2026-11-29）。
+- 1.2.0：第四~九轮评审（temp.md 元评审，59 条）+ 设置外部化（ExtPrefs）+ 仓库去掉本机路径（2026-12-01）。随后两份追加评审（2026-12-14）修复：ExtPrefs 双副本改按键合并（外部优先）、损坏设置文件改名留底不覆盖、apply() 改后台写 / commit() 如实返回；迁移续传不再按大小判断（临时文件 + rename，已存在不覆盖，`*.log` 追加）；eSIM 日志落盘改为按通道（修复第七轮把插件日志也挡掉的回归，BLE 设备名也无法伪造）；渲染进程丢失时先停桥接；设置页非 GET 也不出网；根相对/byBase 引用同时去掉 `?` 与 `#`；`isPublicAddress` 识别 NAT64/6to4/兼容地址内嵌 IPv4、拒绝 Teredo 与文档段；ui 测试不受“自动连接上次设备”设置影响。真机全套 124 项（ui 修正后 25/25）通过，并在一台留有旧版内部数据的真机上验证了升级迁移（旧日志字节一致、设置完整、旧 xml 删除）。
 
 ## 8. 待办 / 想法
 

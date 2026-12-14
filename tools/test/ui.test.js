@@ -70,6 +70,11 @@ async function run(s) {
     p.close();   // the previous page()/CDP connection (and its adb forward) must not leak
     p = await B.mainPage();
     await B.home(p);
+    // "auto-connect the last device" (a persisted user setting) would pick the device after 0.9 s and
+    // close the chooser while this step is still watching its rows: off for this step, restored below
+    const autoPick = await p.ev(`BeeApp.settings('ble-chooser').auto_pick_last === true`);
+    if (autoPick) await p.ev(`BeeApp.setSetting('ble-chooser', 'auto_pick_last', false).then(() => true)`);
+    try {
     await p.ev('__t.btCard().click(); true');
     const ok = await p.waitFor(`__t.chooser() && __t.chooser().querySelector('.dev')`, 20000, 300);
     s.check('chooser shows device', !!ok);
@@ -92,6 +97,9 @@ async function run(s) {
     await L.sleep(800);
     s.check('back key closes chooser', !await p.ev('!!document.querySelector("[data-bee-chooser]")'));
     await B.closeOverlay(p);
+    } finally {
+      if (autoPick) await p.ev(`BeeApp.setSetting('ble-chooser', 'auto_pick_last', true).then(() => true)`).catch(() => {});
+    }
   });
 
   // ---- navigation bar follows the theme (native side: JS null must not become the string "null")

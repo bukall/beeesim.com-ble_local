@@ -405,6 +405,10 @@ public class MainActivity extends Activity {
             // below rebuilds a fresh WebView via onCreate, but the one that just lost its renderer
             // must not stay attached/interacted with in the meantime.
             if (view != null) {
+                // the bridge's own `web` field points at this WebView too: stop it first, so a
+                // js() callback already queued cannot reach the destroyed instance in the few ms
+                // before recreate() runs onDestroy() (shutdown() is idempotent, onDestroy calls it again)
+                if (ble != null) ble.shutdown();
                 android.view.ViewParent parent = view.getParent();
                 if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(view);
                 view.destroy();

@@ -47,10 +47,14 @@ public class Es9DirectTest {
     }
 
     @Test public void onlyPublicPeerAddresses() throws Exception {
-        for (String ok : new String[]{"8.8.8.8", "34.120.1.2", "2001:4860:4860::8888"})
+        for (String ok : new String[]{"8.8.8.8", "34.120.1.2", "2001:4860:4860::8888",
+                "64:ff9b::808:808", "2002:808:808::1"})                                    // NAT64 / 6to4 of a public IPv4
             assertTrue(ok, Es9Direct.isPublicAddress(java.net.InetAddress.getByName(ok)));
         for (String bad : new String[]{"127.0.0.1", "10.1.2.3", "172.16.5.5", "192.168.1.1", "169.254.1.1", "100.64.0.1", "0.0.0.0",
-                "224.0.0.1", "198.18.0.1", "::1", "fe80::1", "fd00::1", "::ffff:192.168.1.1"})
+                "224.0.0.1", "198.18.0.1", "::1", "fe80::1", "fd00::1", "::ffff:192.168.1.1",
+                "192.0.2.1", "198.51.100.1", "203.0.113.1", "192.88.99.1",                        // documentation / 6to4 relay
+                "64:ff9b::a00:1", "64:ff9b:1::c0a8:101", "2002:c0a8:101::1", "::a00:1",            // NAT64 / 6to4 / compat wrapping private IPv4
+                "2001:db8::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2"})                            // documentation / Teredo
             assertFalse(bad, Es9Direct.isPublicAddress(java.net.InetAddress.getByName(bad)));
     }
 

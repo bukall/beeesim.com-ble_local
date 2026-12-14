@@ -69,6 +69,17 @@ public class SiteRefsTest {
         for (String p : r.paths.keySet()) assertFalse(p, p.contains("?"));
     }
 
+    @Test public void fragmentAndBaseJoinedQueryAreStrippedToo() {
+        // url(/ble/x.svg#icon) (CSS sprite) and the byBase spelling of a bare relative reference
+        // ("assets/z.js?v=3" -> /ble/assets/z.js) must not keep '#' / '?' in the saved file name
+        SiteRefs.Refs r = SiteRefs.parse("a{background:url(/ble/assets/i.svg#icon)} b{background:url(img/p.png?v=3)}", "/ble/assets/s.css");
+        assertEquals(Boolean.TRUE, strength(r, "/ble/assets/i.svg"));
+        assertEquals(Boolean.TRUE, strength(r, "/ble/assets/img/p.png"));
+        assertEquals(Boolean.TRUE, strength(r, "/ble/img/p.png"));   // byBase spelling
+        for (String p : r.paths.keySet()) assertFalse(p, p.contains("?") || p.contains("#"));
+        assertEquals("x.js", SiteRefs.stripQueryAndFragment("x.js#a?b"));
+    }
+
     @Test public void relativeHttpNamedFileIsNotAnUrl_andAboutIsIgnored() {
         SiteRefs.Refs r = SiteRefs.parse("import\"./http-utils.js\";a{background:url(about:blank)}", "/ble/assets/x.js");
         assertEquals(Boolean.TRUE, strength(r, "/ble/assets/http-utils.js"));

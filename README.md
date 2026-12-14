@@ -32,7 +32,8 @@ app/src/main/
 │   ├── PluginManager.java             ← 插件发现、按版本存储开关与设置、兼容性
 │   ├── SiteSync.java                  ← App 内“同步网页最新版”（下载为新版本）
 │   ├── BleBridge.java                 ← 原生 BLE：扫描、GATT、写入/通知、原生备用选择框
-│   ├── BleLog.java                    ← 蓝牙日志环形缓冲（设置 → 蓝牙日志）
+│   ├── BleLog.java                    ← 蓝牙日志环形缓冲（设置 → 蓝牙日志）+ eSIM 直连日志落盘
+│   ├── ExtPrefs.java                  ← App/插件设置（外部目录 prefs/*.json，替代系统 SharedPreferences）
 │   ├── SettingsActivity.java          ← 设置页容器
 │   └── ShellBridge.java               ← 设置页 JS 接口
 tools/
@@ -164,14 +165,24 @@ HandleNotification）都发给官方代理 `/fetch/v2/plugin/esim/rsp/es9plus/ex
 ## 数据存储位置
 
 * 已下载的网页版本、蓝牙/eSIM 日志都保存在外部专属目录 `/storage/emulated/0/Android/data/<package>/files/`（`versions/`、`logs/` 子目录）——无需 root、无需任何存储权限即可读写，也是用户用文件管理器能直接看到的位置。
-* App/插件设置（原来的系统 SharedPreferences）同样保存在这个目录下的 `prefs/` 子目录（JSON 文件）。旧的 `shared_prefs/*.xml` 在导入后即删除，内部存储里不保留任何 App 数据。
-* 老版本升级上来的用户：冷启动时会把内部存储里还剩的旧 `versions/`、`logs/`、设置文件搬到上述外部目录，搬完即删除旧文件；中途失败下次冷启动接着搬。外部存储偶尔不可用时 App 临时写到内部存储，恢复后同样会被搬回来。
+* App/插件设置（原来的系统 SharedPreferences）同样保存在这个目录下的 `prefs/` 子目录（JSON 文件）。第一次用到某份设置而对应
+  JSON 还不存在时，从旧的 `shared_prefs/<名称>.xml` 导入，写好 JSON 后删除该 xml。某份 JSON 损坏读不出来时，原文件改名为
+  `<名称>.json.bad-<时间>` 保留，该设置恢复默认（不会被静默覆盖）。
+* 老版本升级上来的用户：每次冷启动都会把内部存储里还剩的 `versions/`、`logs/` 合并到外部目录，合并完即删除内部的；中途失败
+  下次冷启动接着合并（外部已有的文件不覆盖，`esim.log` 追加合并）。
+* 外部存储偶尔不可用（极少见）时，那一次运行的数据临时写到内部存储；之后外部可用时：`versions/`、`logs/` 按上一条合并回去，
+  设置文件按键合并（外部已有的值优先，只补外部没有的键）后删除内部副本。内部存储只在这种回退期间短暂存放 App 数据。
+* 不在此目录的只有**系统 WebView 自己的数据**（Cookie、网页 localStorage/IndexedDB、HTTP 缓存，以及 WebView 写的
+  `shared_prefs/WebViewChromiumPrefs.xml` 等）：位置由系统 WebView 决定，App 无法改到外部目录；“清除网页数据”清除的就是这部分。
 
-## 已知限制（Android 平台只读约束，非网页源码问题，非代码缺陷）
+## 已知限制（平台约束与有意取舍，非网页源码问题）
 
 * 内置（随 APK 资源打包的）源码版本在设备上是只读的：如果网页只改了 `index.html` 本身（meta 标签、title、favicon 链接等），且引用的入口脚本文件名没变，App 没有办法感知这类改动也没办法原地更新内置版本——这是 Android 应用资源包只读
   架构决定的，不是漏检测。已下载（非内置）的版本不受此限制：每次同步都会用最新抓取到的 `index.html` 原子覆盖旧文件。
   如果网页只改了这类内容而用户恰好在用内置版本，可以在设置里手动点一次“同步网页最新版”，生成一个新的已下载版本即可更新。
+* 剪贴板读取（`navigator.clipboard.readText`）必须由用户手势触发；WebView 太旧（约 Chrome 72 以前，没有
+  `navigator.userActivation`）时 App 无法确认是否有手势，一律拒绝（`NotAllowedError`），网页的“粘贴”按钮在这类旧内核上
+  不可用，需要手动长按输入框粘贴。复制（写入剪贴板）不受影响。这是有意取舍：宁可不读，也不让网页在没有手势时读剪贴板。
 
 ## 设置入口
 

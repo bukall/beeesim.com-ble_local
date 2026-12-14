@@ -89,10 +89,9 @@ public final class App extends Application {
     }
 
     /**
-     * Like copyRecursive, but resumable: a file already present at dst with the same size as src is
-     * assumed to be a leftover of an earlier, interrupted migration and is left alone instead of
-     * skipping the whole subtree (the old `to.exists()` check above used to treat ANY partial copy as
-     * "already fully migrated", permanently stranding the rest of the internal original behind it).
+     * Resumable merge of src into dst: recurses into directories (a partial dst subtree is completed,
+     * not skipped), copies a missing file via temp file + rename, keeps an existing dst file (always
+     * complete, possibly newer) and appends *.log files. Safe to re-run after any interruption.
      */
     private static void copyMerge(File src, File dst) throws java.io.IOException {
         if (src.isDirectory()) {
@@ -100,14 +99,34 @@ public final class App extends Application {
             dst.mkdirs();
             File[] kids = src.listFiles();
             if (kids != null) for (File k : kids) copyMerge(k, new File(dst, k.getName()));
-        } else {
-            if (dst.isFile() && dst.length() == src.length()) return;   // already copied
-            try (java.io.InputStream in = new java.io.FileInputStream(src);
-                 java.io.OutputStream os = new java.io.FileOutputStream(dst)) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
-            }
+            return;
+        }
+        if (src.getName().endsWith(".log")) {
+            // append-only log (logs/esim.log): the external copy may already hold newer lines, so the
+            // internal lines are appended to it instead of replacing it (and not skipped either: they
+            // may be lines written while external storage was unavailable)
+            if (dst.isFile()) { copyBytes(src, dst, true); return; }
+        } else if (dst.isFile()) {
+            // copies are written to a temp file and renamed, so an existing dst is always complete;
+            // it may also be NEWER than the internal leftover (e.g. version.json rewritten after a
+            // repair): never overwrite it. ("same size = already copied" was wrong for changed files.)
+            return;
+        }
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".migrating");
+        copyBytes(src, tmp, false);
+        if (!tmp.renameTo(dst)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new java.io.IOException("could not finalize " + dst);
+        }
+    }
+
+    private static void copyBytes(File src, File dst, boolean append) throws java.io.IOException {
+        try (java.io.InputStream in = new java.io.FileInputStream(src);
+             java.io.OutputStream os = new java.io.FileOutputStream(dst, append)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
         }
     }
 

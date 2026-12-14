@@ -84,13 +84,14 @@ final class SiteRefs {
                     else if (!h.isEmpty()) r.external.add(u);
                     continue;
                 }
+                // same-origin path forms below: the query string AND the fragment are never part of
+                // the file name. URI.getPath() drops both for byDir, but the root-relative form and
+                // byBase are raw string joins - "/ble/x.js?v=1" or url(/ble/i.svg#id) would otherwise be
+                // saved under a name LocalAssetServer's path-only lookup can never find offline.
+                u = stripQueryAndFragment(u);
+                if (u.isEmpty()) continue;
                 if (u.startsWith("/")) {
-                    // unlike the other two branches below (which go through URI.getPath(), which
-                    // already drops any query string), this root-relative form was being kept as a
-                    // raw string - "/ble/x.js?v=1" would then be saved under a filename that
-                    // LocalAssetServer's query-less path lookup can never find offline.
-                    int q = u.indexOf('?');
-                    r.add(q >= 0 ? u.substring(0, q) : u, strong);
+                    r.add(u, strong);
                     continue;
                 }
                 String byDir = URI.create(ORIGIN + curDir).resolve(u).getPath();
@@ -103,6 +104,13 @@ final class SiteRefs {
             } catch (Exception ignored) { }
         }
         return r;
+    }
+
+    /** "x.js?v=1#a" -> "x.js" (cut at the first '?' or '#') */
+    static String stripQueryAndFragment(String u) {
+        int q = u.indexOf('?'), h = u.indexOf('#');
+        int cut = q < 0 ? h : (h < 0 ? q : Math.min(q, h));
+        return cut >= 0 ? u.substring(0, cut) : u;
     }
 
     /**

@@ -196,12 +196,16 @@ public final class BleBridge {
                 break;
             }
             case "toast": act.toast(a.getString(0)); resolve(id, "null"); break;
-            case "log": {
-                // BleLog persists any line containing BleLog.ESIM to esim.log as if it were a genuine
-                // eSIM-direct entry (see BleLog.add()); without this, the page could forge a fake,
-                // persisted log line just by including that exact substring in its own text.
-                String pageMsg = a.optString(0).replace(BleLog.ESIM, "[esim-tag]");
-                BleLog.i("[page] " + pageMsg);
+            // plain page log: never persisted, an eSIM tag in it is neutralised by BleLog itself
+            case "log": BleLog.i("[page] " + a.optString(0)); resolve(id, "null"); break;
+            case "esimLog": {
+                // the es9-direct plugin's own lines (taken over / blocked requests): saved with the eSIM
+                // log, only while that plugin is on, and marked as coming from the page
+                VersionManager.Version v = act.currentVersion();
+                PluginManager pmg = PluginManager.get(act);
+                PluginManager.Plugin p = v == null ? null : pmg.find(v, "es9-direct");
+                if (p == null || !pmg.isEnabled(v, p)) { reject(id, "NotAllowedError", "es9-direct plugin is disabled"); break; }
+                BleLog.esimI(BleLog.ESIM + " (页面) " + a.optString(0).replace(BleLog.ESIM, "").trim());
                 resolve(id, "null");
                 break;
             }

@@ -15,9 +15,13 @@ import java.util.Locale;
 /**
  * Bluetooth log shown in Settings → 蓝牙日志:
  *  - an in-memory ring buffer (last 800 lines) of everything, lost when the process ends;
- *  - lines tagged {@link #ESIM} (eSIM direct download) are ALSO appended to files/logs/esim.log, so they
- *    survive an app restart and are not pushed out by hundreds of BLE data lines during a download.
- *    They never contain request/response payloads (see Es9Direct).
+ *  - lines written through the eSIM channel ({@link #esimI} / {@link #esimW} / {@link #esimE}, used by
+ *    Es9Direct and the es9-direct plugin) are ALSO appended to logs/esim.log, so they survive an app
+ *    restart and are not pushed out by hundreds of BLE data lines during a download. They never contain
+ *    request/response payloads (see Es9Direct).
+ *  - persisting is decided by the CHANNEL, never by the text: any other line (page messages, BLE
+ *    device names...) that happens to contain the {@link #ESIM} tag is neither persisted nor shown
+ *    with it (the tag is neutralised in {@link #add}), so it cannot fake an eSIM log entry.
  * Mirrored to logcat (tag BeeBLE) in debug builds only ({@link #mirror}).
  */
 final class BleLog {
@@ -36,9 +40,13 @@ final class BleLog {
     });
     private static final Object FILE = new Object();
 
-    static synchronized void i(String msg) { add("I", msg); }
-    static synchronized void w(String msg) { add("W", msg); }
-    static synchronized void e(String msg) { add("E", msg); }
+    static synchronized void i(String msg) { add("I", msg, false); }
+    static synchronized void w(String msg) { add("W", msg, false); }
+    static synchronized void e(String msg) { add("E", msg, false); }
+    /** eSIM direct-download lines: also saved to logs/esim.log (msg should start with {@link #ESIM}) */
+    static synchronized void esimI(String msg) { add("I", msg, true); }
+    static synchronized void esimW(String msg) { add("W", msg, true); }
+    static synchronized void esimE(String msg) { add("E", msg, true); }
 
     /** logcat mirror: debug builds only (release builds keep the log in the app, shown in Settings) */
     static volatile boolean mirror = false;
@@ -51,14 +59,15 @@ final class BleLog {
         persistFile = new File(d, "esim.log");
     }
 
-    private static void add(String lvl, String msg) {
+    private static void add(String lvl, String msg, boolean esim) {
         // one entry = one line: device names / page messages must not be able to start a fake line
         String m = msg == null ? "" : msg.replace("\r", "\\r").replace("\n", "\\n");
+        if (!esim) m = m.replace(ESIM, "[esim?]");   // untrusted text cannot pose as an eSIM entry
         Date now = new Date();
         String line = FMT.format(now) + " " + lvl + " " + m;
         lines.addLast(line);
         while (lines.size() > MAX) lines.removeFirst();
-        if (m.contains(ESIM)) {
+        if (esim) {
             final String saved = DAY.format(now) + "_" + line;   // first field stays one token (log page format)
             IO.execute(() -> persist(saved));
         }

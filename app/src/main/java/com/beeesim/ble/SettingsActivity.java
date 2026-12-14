@@ -104,7 +104,7 @@ public class SettingsActivity extends Activity {
                 // "this WebView never reaches the real network" into something the code enforces,
                 // not just something the current asset content happens to never trigger.
                 if (!HOST.equals(u.getHost())) return LocalAssetServer.notFound();
-                if (!"GET".equalsIgnoreCase(r.getMethod())) return null;
+                if (!"GET".equalsIgnoreCase(r.getMethod())) return LocalAssetServer.notFound();   // never the network either
                 String path = u.getPath() == null || u.getPath().equals("/") ? "/settings.html" : u.getPath();
                 String asset = "shell" + path;
                 try {

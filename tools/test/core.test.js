@@ -46,7 +46,7 @@ function makeContext(log) {
       switch (method) {
         case 'requestDevice': return ok({ id: 'AA:BB', name: args[0].filters[0].namePrefix + '-1234' });
         case 'connect': case 'disconnect': case 'startNotify': case 'setThemeColor': case 'setSystemBars': case 'setPluginSetting':
-        case 'keepScreenOn': case 'prepareScan': case 'startScan': case 'stopScan': case 'toast': case 'log': return ok(null);
+        case 'keepScreenOn': case 'prepareScan': case 'startScan': case 'stopScan': case 'toast': case 'log': case 'esimLog': return ok(null);
         case 'es9': return ok(ctx.__es9 ? ctx.__es9(args) : { error: 'no es9 mock' });
         case 'getServices': return ok([{ uuid: S('1800'), instance: 1, isPrimary: true }, { uuid: S('ae30'), instance: 9, isPrimary: true }]);
         case 'getCharacteristics': return ok([

@@ -97,6 +97,23 @@ final class Es9Direct {
             if (b0 == 192 && b1 == 88 && (b[2] & 0xff) == 99) return false;    // 192.88.99.0/24, deprecated 6to4 relay anycast (RFC 7526)
         } else if (b.length == 16) {
             if ((b[0] & 0xfe) == 0xfc) return false;                    // fc00::/7 unique local
+            int w0 = ((b[0] & 0xff) << 8) | (b[1] & 0xff), w1 = ((b[2] & 0xff) << 8) | (b[3] & 0xff);
+            if (w0 == 0x2001 && w1 == 0x0db8) return false;             // 2001:db8::/32 documentation
+            if (w0 == 0x2001 && w1 == 0x0000) return false;             // 2001::/32 Teredo (tunnels to any IPv4)
+            // addresses that carry an IPv4 address inside: judged by that IPv4 address, otherwise a
+            // DNS answer like 64:ff9b::a00:1 (= 10.0.0.1 through NAT64) would pass as "public IPv6"
+            byte[] v4 = null;
+            if (w0 == 0x0064 && w1 == 0xff9b) v4 = java.util.Arrays.copyOfRange(b, 12, 16);   // 64:ff9b::/96 and 64:ff9b:1::/48 NAT64
+            else if (w0 == 0x2002) v4 = java.util.Arrays.copyOfRange(b, 2, 6);               // 2002::/16 6to4
+            else {
+                boolean compat = true;                                                       // ::a.b.c.d (deprecated IPv4-compatible)
+                for (int i = 0; i < 12; i++) if (b[i] != 0) { compat = false; break; }
+                if (compat) v4 = java.util.Arrays.copyOfRange(b, 12, 16);
+            }
+            if (v4 != null) {
+                try { return isPublicAddress(java.net.InetAddress.getByAddress(v4)); }
+                catch (java.net.UnknownHostException e) { return false; }
+            }
         }
         return true;
     }
@@ -155,7 +172,7 @@ final class Es9Direct {
             if (!ACTIONS.contains(action)) throw new IllegalArgumentException("unsupported ES9+ function: " + action);
             String proto = normalizeProtocol(protocol);
             byte[] body = toEs9Body(action, siteBody).getBytes(StandardCharsets.UTF_8);
-            BleLog.i(TAG + "→ " + host + " " + action + " (" + body.length + " B, " + proto + (relaxed ? ", TLS 宽松" : "") + ")");
+            BleLog.esimI(TAG + "→ " + host + " " + action + " (" + body.length + " B, " + proto + (relaxed ? ", TLS 宽松" : "") + ")");
 
             c = (HttpsURLConnection) new URL("https://" + host + "/gsma/rsp2/es9plus/" + action).openConnection();
             URL url = c.getURL();
@@ -203,7 +220,7 @@ final class Es9Direct {
             try (InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream()) { text = read(in); }
             long ms = SystemClock.elapsedRealtime() - t0;
             r.put("http", code).put("body", text).put("ms", ms);
-            BleLog.i(TAG + "← " + action + " HTTP " + code + " " + summary(text) + " " + text.length() + " B " + ms + " ms");
+            BleLog.esimI(TAG + "← " + action + " HTTP " + code + " " + summary(text) + " " + text.length() + " B " + ms + " ms");
         } catch (Throwable e) {
             long ms = SystemClock.elapsedRealtime() - t0;
             boolean tls = e instanceof SSLException || e.getCause() instanceof CertificateException;
@@ -211,9 +228,9 @@ final class Es9Direct {
                 r.put("error", BleBridge.msg(e)).put("errorType", e.getClass().getSimpleName()).put("tls", tls).put("ms", ms);
                 if (!chain.isEmpty()) r.put("chain", new JSONArray(chain));
             } catch (Exception ignored) { }
-            BleLog.e(TAG + "✗ " + host + " " + action + " " + e.getClass().getSimpleName() + ": " + BleBridge.msg(e)
+            BleLog.esimE(TAG + "✗ " + host + " " + action + " " + e.getClass().getSimpleName() + ": " + BleBridge.msg(e)
                     + (e.getCause() != null ? " ← " + BleBridge.msg(e.getCause()) : "") + " (" + ms + " ms)");
-            for (String s : chain) BleLog.e(TAG + "  证书链 " + s);
+            for (String s : chain) BleLog.esimE(TAG + "  证书链 " + s);
         } finally {
             // moved out of the inner try: a write-body or getResponseCode() failure used to skip
             // disconnect() entirely, leaking the connection until GC finalizes it
@@ -286,7 +303,7 @@ final class Es9Direct {
         f.init(ks);
         strictTm = firstX509(f.getTrustManagers());
         strictTmAt = now;
-        BleLog.i(TAG + "证书校验：" + n + " 个系统根证书 + " + i + " 个 eSIM 根证书" + (skipped > 0 ? "（不信任 " + skipped + " 个用户安装的证书）" : ""));
+        BleLog.esimI(TAG + "证书校验：" + n + " 个系统根证书 + " + i + " 个 eSIM 根证书" + (skipped > 0 ? "（不信任 " + skipped + " 个用户安装的证书）" : ""));
         return strictTm;
     }
 
@@ -301,7 +318,7 @@ final class Es9Direct {
                 chainOut.clear();
                 for (X509Certificate x : chain) chainOut.add(x.getSubjectX500Principal().getName() + "  ← " + x.getIssuerX500Principal().getName());
                 if (platform == null) {
-                    BleLog.w(TAG + "TLS 宽松模式：未校验服务器证书 " + (chain.length > 0 ? chain[0].getSubjectX500Principal().getName() : ""));
+                    BleLog.esimW(TAG + "TLS 宽松模式：未校验服务器证书 " + (chain.length > 0 ? chain[0].getSubjectX500Principal().getName() : ""));
                     return;
                 }
                 try {
@@ -312,7 +329,7 @@ final class Es9Direct {
                 if (chain.length > 0) {
                     javax.security.auth.x500.X500Principal top = chain[chain.length - 1].getIssuerX500Principal();
                     for (X509Certificate ci : cis)
-                        if (ci.getSubjectX500Principal().equals(top)) { BleLog.i(TAG + "TLS 证书由 eSIM 根证书签发：" + top.getName()); break; }
+                        if (ci.getSubjectX500Principal().equals(top)) { BleLog.esimI(TAG + "TLS 证书由 eSIM 根证书签发：" + top.getName()); break; }
                 }
             }
             @Override public X509Certificate[] getAcceptedIssuers() {
@@ -341,7 +358,7 @@ final class Es9Direct {
             out.add((X509Certificate) cf.generateCertificate(new java.io.ByteArrayInputStream(der)));
         }
         ciRoots = out.toArray(new X509Certificate[0]);
-        BleLog.i(TAG + "已加载 " + ciRoots.length + " 个 eSIM 根证书");
+        BleLog.esimI(TAG + "已加载 " + ciRoots.length + " 个 eSIM 根证书");
         return ciRoots;
     }
 
