@@ -88,13 +88,17 @@ public final class BleBridge {
     /** token: secret from window.__BEE_BOOT__ (see LocalAssetServer), proves the call comes from our page */
     @JavascriptInterface
     public void invoke(final String token, final int id, final String method, final String argsJson) {
-        if (!act.isTrustedPage() || !LocalAssetServer.checkToken(token)) {
-            Log.w(TAG, "rejected bridge call " + method + " (untrusted frame)");
-            // still reject (not just silently drop): addJavascriptInterface already exposes this
-            // object's mere existence to every frame, so answering leaks nothing new; what this
-            // avoids is a *legitimate* page call hanging forever if isTrustedPage() is momentarily
-            // false during a page transition race. A genuinely foreign frame's own id never matches
-            // anything in our page's `pending` map, so _reject() on it is a harmless no-op there.
+        if (!LocalAssetServer.checkToken(token)) {
+            // wrong token = not our page (foreign frame): drop silently. reject() would run
+            // window.__beeBLE._reject(id) in the MAIN frame (evaluateJavascript always targets it),
+            // letting a foreign frame fail an id of our own page's pending calls.
+            Log.w(TAG, "dropped bridge call " + method + " (bad token)");
+            return;
+        }
+        if (!act.isTrustedPage()) {
+            // right token but the main frame is momentarily untrusted (page transition race): this
+            // is our own page's call, so answer it instead of leaving its Promise hanging forever
+            Log.w(TAG, "rejected bridge call " + method + " (page not trusted right now)");
             reject(id, "NotSupportedError", "untrusted frame");
             return;
         }
