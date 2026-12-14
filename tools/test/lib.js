@@ -6,7 +6,22 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const ADB = process.env.ADB || 'C:\\AndroidDev\\sdk\\platform-tools\\adb.exe';
+// adb: $ADB, else <sdk>/platform-tools/adb from $ANDROID_HOME / $ANDROID_SDK_ROOT / local.properties
+// (sdk.dir, written by Android Studio, gitignored), else plain "adb" from PATH. No machine path in the repo.
+function findAdb() {
+  if (process.env.ADB) return process.env.ADB;
+  const exe = process.platform === 'win32' ? 'adb.exe' : 'adb';
+  let sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+  if (!sdk) {
+    try {
+      const m = fs.readFileSync(path.join(ROOT, 'local.properties'), 'utf8').match(/^sdk\.dir=(.*)$/m);
+      if (m) sdk = m[1].trim().replace(/\\(.)/g, '$1');   // properties escaping: C\:\\x -> C:\x
+    } catch (e) { }
+  }
+  const p = sdk ? path.join(sdk, 'platform-tools', exe) : null;
+  return p && fs.existsSync(p) ? p : exe;
+}
+const ADB = findAdb();
 const PKG = process.env.PKG || 'com.beeesim.ble.offline';
 const MAIN = PKG + '/com.beeesim.ble.MainActivity';
 const SETTINGS = PKG + '/com.beeesim.ble.SettingsActivity';

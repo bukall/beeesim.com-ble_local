@@ -65,36 +65,27 @@ public final class App extends Application {
     private static final String[] MIGRATED_SUBDIRS = {"versions", "logs"};
 
     /**
-     * One-time upgrade step: earlier builds kept downloaded website versions and the eSIM log under
-     * internal storage (getFilesDir()). Moves them to the external app folder (dataDir(), see above)
-     * so existing installs keep their downloaded versions and log history instead of losing them.
-     * Internal and external storage are normally different filesystems, so files are copied then the
-     * old copy is deleted (not renamed). Guarded by a prefs flag: runs at most once per install, and
-     * never again even if a copy partially failed (that is reported to logcat, not retried forever).
+     * Upgrade step: earlier builds kept downloaded website versions and the eSIM log under internal
+     * storage (getFilesDir()), and a launch during which external storage was unavailable falls back
+     * there too (see dataDir()). Moves whatever is still there to the external app folder.
+     * No "already migrated" flag (a flag would itself have to live in internal storage): the old
+     * directories ARE the state - each one is deleted after a complete copy, so a later start finds
+     * nothing to do, and a copy that failed midway is simply resumed on the next cold start.
      */
     private static void migrateToExternalDataDirOnce(Context c) {
-        // deliberately the REAL platform SharedPreferences, not ExtPrefs: this flag (and the
-        // versions/logs copy it guards) must be checkable before anything decides where the
-        // externalized "app" prefs file itself should live, so it cannot depend on dataDir()/ExtPrefs
-        // having already run.
-        SharedPreferences prefs = c.getSharedPreferences("app", Context.MODE_PRIVATE);
-        if (prefs.getBoolean("migrated_ext_storage_v1", false)) return;
         File ext = c.getExternalFilesDir(null);
         if (ext == null) return;   // external storage unavailable right now: try again next cold start
-        boolean ok = true;
         for (String name : MIGRATED_SUBDIRS) {
             File from = new File(c.getFilesDir(), name);
             File to = new File(ext, name);
-            if (!from.isDirectory()) continue;   // nothing to move
+            if (!from.isDirectory()) continue;   // nothing (left) to move
             try {
                 copyMerge(from, to);
                 VersionManager.deleteRecursive(from);
             } catch (Exception e) {
-                ok = false;
-                android.util.Log.w("BeeVersions", "migrating " + name + " to external storage failed: " + e);
+                android.util.Log.w("BeeVersions", "migrating " + name + " to external storage failed (retried next start): " + e);
             }
         }
-        if (ok) prefs.edit().putBoolean("migrated_ext_storage_v1", true).apply();
     }
 
     /**

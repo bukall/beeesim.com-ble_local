@@ -21,7 +21,9 @@ const DEVICE = new Set(['web', 'ui', 'versions', 'sync', 'offline']);
   if (unknown.length) { console.log('unknown suite(s): ' + unknown.join(', ') + '   (known: ' + ALL.join(', ') + ')'); process.exit(2); }
   if (install) {
     console.log('building debug APK …');
-    execSync('gradlew.bat assembleDebug --console=plain -q', { cwd: L.ROOT, stdio: 'inherit', env: Object.assign({}, process.env, { JAVA_HOME: process.env.JAVA_HOME || 'C:\\AndroidDev\\jdk-17.0.20.1+1' }) });
+    // JDK 17 comes from JAVA_HOME (or java on PATH), as for any gradle build - see README "构建"
+    if (!process.env.JAVA_HOME) console.log('note: JAVA_HOME is not set, gradle uses java from PATH');
+    execSync(process.platform === 'win32' ? 'gradlew.bat assembleDebug --console=plain -q' : './gradlew assembleDebug --console=plain -q', { cwd: L.ROOT, stdio: 'inherit' });
     console.log(L.adb('install', '-r', path.join(L.ROOT, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk')));
   }
   if (suites.some(n => DEVICE.has(n))) {

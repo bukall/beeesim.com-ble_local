@@ -59,12 +59,25 @@ final class ExtPrefs implements SharedPreferences {
 
     private ExtPrefs(Context c, String name) {
         file = new File(new File(App.dataDir(c), "prefs"), name + ".json");
-        if (file.isFile()) {
-            load();
-        } else {
-            importLegacy(c, name);
-            persist();   // so future launches read this file directly, not the legacy store again
+        // the same file may also exist under internal storage: written by a launch during which
+        // external storage was unavailable (App.dataDir() falls back to getFilesDir() then)
+        File fallback = new File(new File(c.getFilesDir(), "prefs"), name + ".json");
+        boolean hasFallback = !fallback.equals(file) && fallback.isFile();
+        if (file.isFile() && (!hasFallback || file.lastModified() >= fallback.lastModified())) load(file);
+        else if (hasFallback) load(fallback);   // newer than (or instead of) the external copy
+        else importLegacy(c, name);
+        // nothing may stay behind in internal storage - removed only once the current file is written
+        if (persist()) {
+            if (hasFallback) //noinspection ResultOfMethodCallIgnored
+                fallback.delete();
+            if (!file.getPath().startsWith(c.getFilesDir().getPath())) dropLegacy(c, name);
         }
+    }
+
+    /** removes /data/data/<pkg>/shared_prefs/<name>.xml (the pre-ExtPrefs store) if it is still there */
+    private static void dropLegacy(Context c, String name) {
+        try { c.deleteSharedPreferences(name); }   // API 24 = minSdk
+        catch (Exception e) { android.util.Log.w("BeePrefs", "could not delete legacy prefs " + name + ": " + e); }
     }
 
     /** one-time best-effort copy of the platform SharedPreferences this app used before ExtPrefs existed */
@@ -72,6 +85,7 @@ final class ExtPrefs implements SharedPreferences {
         try {
             SharedPreferences legacy = c.getSharedPreferences(name, Context.MODE_PRIVATE);
             for (Map.Entry<String, ?> e : legacy.getAll().entrySet()) {
+                if ("migrated_ext_storage_v1".equals(e.getKey())) continue;   // obsolete flag of an older build
                 Object v = e.getValue();
                 if (v instanceof Set) data.put(e.getKey(), new LinkedHashSet<>((Set<?>) v));
                 else if (v != null) data.put(e.getKey(), v);
@@ -81,10 +95,10 @@ final class ExtPrefs implements SharedPreferences {
         }
     }
 
-    private synchronized void load() {
+    private synchronized void load(File from) {
         data.clear();
         try {
-            JSONObject o = new JSONObject(readFile(file));
+            JSONObject o = new JSONObject(readFile(from));
             for (Iterator<String> it = o.keys(); it.hasNext(); ) {
                 String k = it.next();
                 Object v = o.get(k);
@@ -98,7 +112,7 @@ final class ExtPrefs implements SharedPreferences {
                 }
             }
         } catch (Exception e) {
-            android.util.Log.w("BeePrefs", "could not read " + file + ": " + e);
+            android.util.Log.w("BeePrefs", "could not read " + from + ": " + e);
         }
     }
 
@@ -112,7 +126,7 @@ final class ExtPrefs implements SharedPreferences {
         }
     }
 
-    private synchronized void persist() {
+    private synchronized boolean persist() {
         try {
             JSONObject o = new JSONObject();
             for (Map.Entry<String, Object> en : data.entrySet()) {
@@ -135,8 +149,10 @@ final class ExtPrefs implements SharedPreferences {
                 os.write(o.toString().getBytes(StandardCharsets.UTF_8));
             }
             if (!tmp.renameTo(file)) throw new IOException("rename failed");
+            return true;
         } catch (Exception e) {
             android.util.Log.w("BeePrefs", "could not write " + file + ": " + e);
+            return false;
         }
     }
 

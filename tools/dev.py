@@ -3,8 +3,30 @@
 #   python tools/dev.py tap <x> <y>
 #   python tools/dev.py log [tags...]          -> dump filtered logcat
 #   python tools/dev.py clearlog
-import os, subprocess, sys
-ADB = os.environ.get("ADB", r"C:\AndroidDev\sdk\platform-tools\adb.exe")   # same override as tools/test/lib.js
+import os, re, subprocess, sys
+
+
+def find_adb():
+    """same lookup as tools/test/lib.js: $ADB, then <sdk>/platform-tools from $ANDROID_HOME /
+    $ANDROID_SDK_ROOT / local.properties sdk.dir (gitignored), else "adb" from PATH"""
+    if os.environ.get("ADB"):
+        return os.environ["ADB"]
+    exe = "adb.exe" if os.name == "nt" else "adb"
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    if not sdk:
+        lp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "local.properties")
+        try:
+            with open(lp, encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("sdk.dir="):
+                        sdk = re.sub(r"\\(.)", r"\1", line[len("sdk.dir="):].strip())
+        except OSError:
+            pass
+    p = os.path.join(sdk, "platform-tools", exe) if sdk else None
+    return p if p and os.path.isfile(p) else exe
+
+
+ADB = find_adb()
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "test-shots")
 os.makedirs(OUT, exist_ok=True)

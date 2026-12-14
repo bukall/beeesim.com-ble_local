@@ -164,8 +164,8 @@ HandleNotification）都发给官方代理 `/fetch/v2/plugin/esim/rsp/es9plus/ex
 ## 数据存储位置
 
 * 已下载的网页版本、蓝牙/eSIM 日志都保存在外部专属目录 `/storage/emulated/0/Android/data/<package>/files/`（`versions/`、`logs/` 子目录）——无需 root、无需任何存储权限即可读写，也是用户用文件管理器能直接看到的位置。
-* App/插件设置（原来的系统 SharedPreferences）同样保存在这个目录下的 `prefs/` 子目录（JSON 文件），不再使用系统管理的内部存储。
-* 老版本升级上来的用户：首次冷启动会自动把内部存储里的旧 `versions/`、`logs/` 迁移到上述外部目录一次，之后不再触碰内部存储。
+* App/插件设置（原来的系统 SharedPreferences）同样保存在这个目录下的 `prefs/` 子目录（JSON 文件）。旧的 `shared_prefs/*.xml` 在导入后即删除，内部存储里不保留任何 App 数据。
+* 老版本升级上来的用户：冷启动时会把内部存储里还剩的旧 `versions/`、`logs/`、设置文件搬到上述外部目录，搬完即删除旧文件；中途失败下次冷启动接着搬。外部存储偶尔不可用时 App 临时写到内部存储，恢复后同样会被搬回来。
 
 ## 已知限制（Android 平台只读约束，非网页源码问题，非代码缺陷）
 
@@ -226,5 +226,5 @@ node tools\test\run.js --install web      # 先构建并安装 debug 包
 * 结果：`test-shots/latest/`（每个套件的 json、截图、`logcat.txt`、`summary.json`）。
 * 测试**不会**启用/停用/删除/添加 eSIM、升级固件或登录。
 * 运行前自动：唤醒屏幕、充电时保持亮屏（结束后恢复）、授予蓝牙/相机权限。需要 debug 包（WebView 可调试）。
-* 连了多台设备时用环境变量 `ADB_SERIAL` 指定；`ADB` 可覆盖 adb 路径。没有匹配的套件或 0 项检查都按失败处理。
+* 连了多台设备时用环境变量 `ADB_SERIAL` 指定。adb 依次取：环境变量 `ADB` → `ANDROID_HOME` / `ANDROID_SDK_ROOT` 下的 `platform-tools` → `local.properties` 的 `sdk.dir`（Android Studio 自动生成、已 gitignore）→ PATH 里的 `adb`；`--install` 构建用 `JAVA_HOME` 里的 JDK 17。没有匹配的套件或 0 项检查都按失败处理。
 * offline 测试只读 Wi-Fi / 移动数据的**开关**设置（不是当前连接），结束后按原开关恢复。

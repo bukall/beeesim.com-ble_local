@@ -202,7 +202,6 @@ def main():
         # $toStaticUrl(`/imgs/...`) -> https://beeesim.com/static/...
         # same scan scope as the in-app sync (SiteSync.java): every downloaded text file, not just
         # assets/*.js - a static reference can just as well sit in index.html or a CSS file.
-        asset_dir = os.path.join(OUT, "ble", "assets")
         static_paths = set()
         for dirpath, _, filenames in os.walk(OUT):
             for fn in filenames:

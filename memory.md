@@ -8,8 +8,8 @@
 - 把 <https://beeesim.com/ble/> 做成**离线可用的 Android App**：打开即是该网页；大部分功能离线（BLE 管理 eSIM），少数在线功能（登录、eSIM 下载、固件、日志上传）需要联网。
 - 内核：Android System WebView（Chromium）。需要蓝牙 + 网络权限（另有相机、亮屏、振动）。
 - **网页源码绝不修改**：`assets/versions/<id>/site/` 下的文件保持下载原样，方便随时从网页端同步新版。所有扩展（暗黑、蓝牙界面、设置入口、美化…）都以**插件**形式在运行时注入。
-- **插件配置按源码版本隔离**：键为 `<版本id>|<插件id>|enabled/settings`（SharedPreferences `plugins`）。新同步的版本继承当前版本的配置。
-- **所有文件数据存在外部专属目录**：`getExternalFilesDir(null)`（即 `/storage/emulated/0/Android/data/com.beeesim.ble.offline/files`），无需 root、无需任何存储权限即可读写，用户也能直接用文件管理器访问。已下载网页版本（`App.dataDir()/versions`）、蓝牙/eSIM 日志（`App.dataDir()/logs`）都在这里；取不到时（极少见，如外置卡被拔出）回退到内部存储 `getFilesDir()`。老版本升级上来的内部存储数据会在 `App.onCreate` 自动搬一次（`migrateToExternalDataDirOnce`）。设置开关等小量配置仍用 SharedPreferences（系统固定存内部存储，不受此规则约束）。
+- **插件配置按源码版本隔离**：键为 `<版本id>|<插件id>|enabled/settings`（`ExtPrefs` 的 `plugins`，即外部目录 `prefs/plugins.json`）。新同步的版本继承当前版本的配置。
+- **所有文件数据存在外部专属目录**：`getExternalFilesDir(null)`（即 `/storage/emulated/0/Android/data/com.beeesim.ble.offline/files`），无需 root、无需任何存储权限即可读写，用户也能直接用文件管理器访问。已下载网页版本（`App.dataDir()/versions`）、蓝牙/eSIM 日志（`App.dataDir()/logs`）都在这里；取不到时（极少见，如外置卡被拔出）回退到内部存储 `getFilesDir()`。内部存储里还剩的旧数据（老版本留下的、或外部存储临时不可用时写下的）每次冷启动在 `App.onCreate` 搬到外部目录、搬完即删（`migrateToExternalDataDirOnce`，不用标志位）。设置开关也在外部目录（`ExtPrefs`，`prefs/*.json`），旧 `shared_prefs/*.xml` 导入后删除——内部存储不留任何 App 数据。
 - 设置里必须能**切换源码版本**（网页更新后可退回旧版），旧版本保留；内置版本不可删除。
 - 暗黑模式默认 **OLED 纯黑**。
 - 回复用户一律简体中文。
