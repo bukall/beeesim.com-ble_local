@@ -115,19 +115,23 @@ final class PluginManager {
         return builtinManifests;
     }
 
-    // 版本自带插件清单：按版本 id 缓存，目录时间戳/条目数变化时才重新读盘解析
+    // 版本自带插件清单：按版本 id 缓存；任一 plugin.json 的文件时间戳变化时才重新读盘解析
+    // （只看目录 mtime/条目数会漏掉“原地改写 plugin.json”的情况）
     private final java.util.Map<String, Object[]> versionManifests = new java.util.HashMap<>();
 
     private synchronized List<Object[]> versionManifests(VersionManager.Version v) {
         if (v == null) return new ArrayList<>();
-        String stamp;
-        if (v.dir == null) {
-            stamp = "bundled";   // 内置版本不可变
-        } else {
-            File pdir = new File(v.dir, "plugins");
-            File[] kids = pdir.listFiles();
-            stamp = pdir.isDirectory() ? (pdir.lastModified() + "|" + (kids == null ? 0 : kids.length)) : "-";
+        List<String> ids = vm.children(v, "plugins");
+        StringBuilder stampBuf = new StringBuilder();
+        for (String id : ids) {
+            long mt = -1, len = -1;
+            if (v.dir != null) {
+                File mf = new File(new File(new File(v.dir, "plugins"), id), "plugin.json");
+                if (mf.isFile()) { mt = mf.lastModified(); len = mf.length(); }
+            }
+            stampBuf.append(id).append('@').append(mt).append('#').append(len).append(';');
         }
+        String stamp = stampBuf.toString();
         Object[] c = versionManifests.get(v.id);
         if (c != null && stamp.equals(c[0])) {
             @SuppressWarnings("unchecked")
@@ -135,7 +139,7 @@ final class PluginManager {
             return hit;
         }
         List<Object[]> l = new ArrayList<>();
-        for (String id : vm.children(v, "plugins")) {
+        for (String id : ids) {
             String base = "plugins/" + id;
             if (!vm.exists(v, base + "/plugin.json")) continue;
             try {

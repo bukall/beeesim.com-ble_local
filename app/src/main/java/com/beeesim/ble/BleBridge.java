@@ -96,8 +96,10 @@ public final class BleBridge {
         Log.w(TAG, "dropped bridge call " + method + " of a previous page");
         reject(id, "AbortError", "page changed");
     }
-    /** 页面调用的后台工作：保存文件单线程排队；ES9 用 4 线程小池（见下） */
+    /** 页面调用的后台工作：保存文件单线程排队；插件设置单线程落盘；ES9 用 4 线程小池（见下） */
     private static final java.util.concurrent.ExecutorService SAVE_WORKER = worker("bee-save-file", 1);
+    /** 插件设置的同步落盘（commit）放到工作线程，避免在主线程写磁盘卡 UI；顺序执行保持修改顺序 */
+    private static final java.util.concurrent.ExecutorService SETTINGS_WORKER = worker("bee-settings", 1);
     /**
      * ES9+ 直连调用：一次下载的调用本来是顺序的，但一次挂死的连接（连接 20 s + 读 60 s）
      * 不能堵住之后所有调用（站点超时重试、或用户重新发起下载会被拖慢）。用一个小线程池，
@@ -233,16 +235,31 @@ public final class BleBridge {
                     reject(id, "InvalidStateError", "No active source version; setting was not saved.");
                     break;
                 }
-                PluginManager pmg = PluginManager.get(act);
-                if (!pmg.setSetting(v.id, a.getString(0), a.getString(1), a.opt(2), false)) {
-                    // 设置没有真正落盘（磁盘满 / I/O 错误）：明确报错，不能让页面以为已保存
-                    // （例如 es9-direct 在开始宽松 TLS 下载时把设置恢复为 strict）
-                    reject(id, "InvalidStateError", "Could not save the setting.");
-                    break;
-                }
+                final String vid = v.id;
+                final String pid = a.getString(0), key = a.getString(1);
+                final Object val = a.opt(2);
                 // 只有改变实际主题的设置才需要刷新原生窗口颜色
-                if ("dark-mode".equals(a.getString(0)) && a.getString(1).matches("mode|system_oled")) act.onThemeMaybeChanged();
-                resolve(id, "null");
+                final boolean themeSetting = "dark-mode".equals(pid) && key.matches("mode|system_oled");
+                // commit() 是同步落盘：不能放在主线程（页面切主题、改插件设置时主线程会被磁盘 I/O 卡住）。
+                // 放到单线程工作线程，保持修改顺序；仍然等到真的写入成功才 resolve，
+                // 这样 es9-direct 把宽松 TLS 恢复为 strict 时能确认设置已落盘。
+                // 注意：设置是全局持久状态，不是页面资源——不能在 worker 里再按页面代次丢弃写入
+                // （页面重载/Activity 重建/文档序号残留都会让写入被静默丢掉）；是否执行由 invoke 入口
+                // 在主线程按页面代次决定过了。
+                SETTINGS_WORKER.execute(() -> {
+                    boolean ok;
+                    try { ok = PluginManager.get(act).setSetting(vid, pid, key, val, false); }
+                    catch (Throwable e) { Log.e(TAG, "setPluginSetting", e); ok = false; }
+                    if (dead) return;   // Activity 已销毁：写入已完成，但不再向页面回包
+                    if (!ok) {
+                        // 设置没有真正落盘（磁盘满 / I/O 错误）：明确报错，不能让页面以为已保存
+                        // （例如 es9-direct 在开始宽松 TLS 下载时把设置恢复为 strict）
+                        reject(id, "InvalidStateError", "Could not save the setting.");
+                        return;
+                    }
+                    if (themeSetting) act.onThemeMaybeChanged();
+                    resolve(id, "null");
+                });
                 break;
             }
             case "es9": {

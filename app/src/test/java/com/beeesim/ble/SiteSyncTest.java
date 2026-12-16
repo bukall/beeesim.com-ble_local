@@ -6,6 +6,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.net.URL;
 
@@ -44,6 +45,50 @@ public class SiteSyncTest {
             fail("over the cap");
         } catch (IOException expected) {
             // 超过上限：拒绝
+        }
+    }
+
+    private static void write(File f, String s) throws IOException {
+        //noinspection ResultOfMethodCallIgnored
+        f.getParentFile().mkdirs();
+        try (java.io.FileOutputStream os = new java.io.FileOutputStream(f)) {
+            os.write(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    private static String read(File f) throws IOException {
+        return VersionManager.readString(new java.io.FileInputStream(f));
+    }
+
+    @Test public void repairSyncsByContentAndCleansLeftovers() throws Exception {
+        File base = java.nio.file.Files.createTempDirectory("siterepair").toFile();
+        try {
+            File src = new File(base, "src"), dst = new File(base, "dst");
+            write(new File(src, "site/ble/index.html"), "new-index");
+            write(new File(src, "site/ble/assets/a.js"), "same");
+            write(new File(src, "site/ble/assets/b.js"), "changed");
+            write(new File(src, "version.json"), "SRC-VERSION");
+            write(new File(dst, "site/ble/index.html"), "old-index");
+            write(new File(dst, "site/ble/assets/a.js"), "same");
+            write(new File(dst, "site/ble/assets/b.js"), "old");
+            write(new File(dst, "version.json"), "DST-VERSION");
+            write(new File(dst, "site/ble/assets/leftover.js.tmp"), "x");
+            write(new File(dst, "site/ble/assets/old.js.old"), "x");
+            int n = SiteSync.repair(src, dst, src);
+            assertEquals(2, n);   // 首页 + 内容变化的 b.js；相同内容不重写
+            assertEquals("new-index", read(new File(dst, "site/ble/index.html")));
+            assertEquals("changed", read(new File(dst, "site/ble/assets/b.js")));
+            assertEquals("DST-VERSION", read(new File(dst, "version.json")));   // 版本元数据不被源覆盖
+            org.junit.Assert.assertFalse(new File(dst, "site/ble/assets/leftover.js.tmp").exists());
+            org.junit.Assert.assertFalse(new File(dst, "site/ble/assets/old.js.old").exists());
+            // 残留的临时文件不计入版本统计
+            write(new File(dst, "site/ble/assets/z.js.tmp"), "12345");
+            write(new File(dst, "site/ble/assets/z.js.old"), "12345");
+            long[] counts = SiteSync.countFilesAndBytes(new File(dst, "site"));
+            assertEquals(3, counts[0]);   // index.html、a.js、b.js
+            assertEquals("new-index".length() + "same".length() + "changed".length(), counts[1]);
+        } finally {
+            VersionManager.deleteRecursive(base);
         }
     }
 }

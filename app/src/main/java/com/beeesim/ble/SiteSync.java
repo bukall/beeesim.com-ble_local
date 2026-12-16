@@ -375,12 +375,15 @@ final class SiteSync {
         }
     }
 
-    private static long[] countFilesAndBytes(File dir) {
+    static long[] countFilesAndBytes(File dir) {
         File[] list = dir.listFiles();
         long files = 0, bytes = 0;
         if (list != null) for (File f : list) {
             if (f.isDirectory()) { long[] sub = countFilesAndBytes(f); files += sub[0]; bytes += sub[1]; }
-            else { files++; bytes += f.length(); }
+            else if (!f.getName().endsWith(".tmp") && !f.getName().endsWith(".old")) {
+                // 同步失败/改名回退留下的临时文件不计入版本统计
+                files++; bytes += f.length();
+            }
         }
         return new long[]{files, bytes};
     }
@@ -417,10 +420,18 @@ final class SiteSync {
     }
 
     /** 把 src 下的文件同步到 dst：缺失的补上，内容不同的覆盖（dst/version.json 保持不动） */
-    private static int repair(File src, File dst, File srcRoot) throws IOException {
+    static int repair(File src, File dst, File srcRoot) throws IOException {
         int n = 0;
         File[] list = src.listFiles();
         if (list == null || dst == null) return 0;
+        // 清掉以前同步失败/改名回退留下的临时文件（不计入版本统计，也不留在版本目录里）
+        File[] leftovers = dst.listFiles();
+        if (leftovers != null) for (File x : leftovers) {
+            if (x.isFile() && (x.getName().endsWith(".tmp") || x.getName().endsWith(".old"))) {
+                //noinspection ResultOfMethodCallIgnored
+                x.delete();
+            }
+        }
         for (File f : list) {
             File target = new File(dst, f.getName());
             if (f.isDirectory()) { n += repair(f, target, srcRoot); continue; }
@@ -438,10 +449,25 @@ final class SiteSync {
                 while ((r = in.read(buf)) > 0) os.write(buf, 0, r);
             }
             if (!tmp.renameTo(target)) {
-                // 某些文件系统上 renameTo 不能覆盖已有文件：先删旧文件再试
+                // 某些文件系统上 renameTo 不能覆盖已有文件：先把旧文件改名保留，新文件就位后再删；
+                // 若第二次改名仍失败则还原旧文件，不能先删原文件导致数据丢失
+                File old = new File(target.getParentFile(), target.getName() + ".old");
                 //noinspection ResultOfMethodCallIgnored
-                target.delete();
-                if (!tmp.renameTo(target)) { tmp.delete(); throw new IOException("could not finalize " + target); }
+                old.delete();
+                if (!target.renameTo(old)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    throw new IOException("could not replace " + target);
+                }
+                if (!tmp.renameTo(target)) {
+                    boolean restored = old.renameTo(target);
+                    if (!restored) android.util.Log.e("BeeSync", "could not restore " + target + " from " + old);
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    throw new IOException("could not finalize " + target + (restored ? "" : " (original kept as " + old.getName() + ")"));
+                }
+                //noinspection ResultOfMethodCallIgnored
+                old.delete();
             }
             n++;
         }

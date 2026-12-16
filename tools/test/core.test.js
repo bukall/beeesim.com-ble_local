@@ -38,6 +38,16 @@ function makeContext(log) {
       this.button = init.button; this.buttons = init.buttons; this.relatedTarget = init.relatedTarget;
     }
   };
+  // PointerEvent 是 MouseEvent 的子类：bridge.js 重建可取消副本时要保留指针字段
+  ctx.PointerEvent = class extends ctx.MouseEvent {
+    constructor(type, init) {
+      init = init || {};
+      super(type, init);
+      this.pointerId = init.pointerId; this.pointerType = init.pointerType; this.isPrimary = init.isPrimary;
+      this.width = init.width; this.height = init.height; this.pressure = init.pressure;
+      this.tangentialPressure = init.tangentialPressure; this.tiltX = init.tiltX; this.tiltY = init.tiltY; this.twist = init.twist;
+    }
+  };
   // saveUrl()：fetch(blob) -> FileReader -> 原生 saveFile（让下载测试能端到端跑通）
   ctx.FileReader = class { readAsDataURL() { this.result = 'data:application/octet-stream;base64,AA=='; setTimeout(() => this.onload && this.onload(), 0); } };
   ctx.MutationObserver = class { observe() {} };
@@ -168,6 +178,15 @@ async function run(s) {
       const n1 = saves();
       a.dispatchEvent(raw);
       s.check('re-dispatching the same event saves again (' + (inDoc ? 'in document' : 'detached') + ')', saves() - n1 === 1, saves() - n1);
+    }
+    {
+      const n2 = saves(), a2 = mk(false);
+      let ptr = null;
+      a2.addEventListener('click', (ev) => { ptr = { pointerId: ev.pointerId, pointerType: ev.pointerType, isPrimary: ev.isPrimary, clientX: ev.clientX }; });
+      const ret2 = a2.dispatchEvent(new ctx.PointerEvent('click', { pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: 10 }));
+      s.check('programmatic pointer click keeps pointer fields and is cancelled',
+        saves() - n2 === 1 && ret2 === false && !!ptr && ptr.pointerId === 7 && ptr.pointerType === 'touch' && ptr.isPrimary === true && ptr.clientX === 10,
+        { ptr, ret2 });
     }
   }
 

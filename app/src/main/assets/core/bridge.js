@@ -204,7 +204,7 @@
   // 正在派发的下载点击事件的“已保存”标记栈：只在一次 dispatchEvent 内有效，
   // 不往事件对象上留属性（同一事件再次派发时仍会保存）
   var dispatchSaves = [];
-  /** 造一个可取消的事件副本，尽量保留原事件的坐标 / 按键 / 修饰键等信息 */
+  /** 造一个可取消的事件副本，尽量保留原事件的坐标 / 按键 / 修饰键 / 指针信息 */
   function cancelableCopy(ev) {
     var o = { bubbles: ev.bubbles, cancelable: true, composed: ev.composed };
     if (typeof MouseEvent === 'function' && ev instanceof MouseEvent) {
@@ -213,6 +213,13 @@
       o.clientX = ev.clientX; o.clientY = ev.clientY;
       o.ctrlKey = ev.ctrlKey; o.shiftKey = ev.shiftKey; o.altKey = ev.altKey; o.metaKey = ev.metaKey;
       o.button = ev.button; o.buttons = ev.buttons; o.relatedTarget = ev.relatedTarget;
+      // PointerEvent 继承自 MouseEvent：用 PointerEvent 重建，保留 pointerId / pointerType 等字段
+      if (typeof PointerEvent === 'function' && ev instanceof PointerEvent) {
+        o.pointerId = ev.pointerId; o.pointerType = ev.pointerType; o.isPrimary = ev.isPrimary;
+        o.width = ev.width; o.height = ev.height; o.pressure = ev.pressure;
+        o.tangentialPressure = ev.tangentialPressure; o.tiltX = ev.tiltX; o.tiltY = ev.tiltY; o.twist = ev.twist;
+        return new PointerEvent(ev.type, o);
+      }
       return new MouseEvent(ev.type, o);
     }
     return new Event(ev.type, o);
