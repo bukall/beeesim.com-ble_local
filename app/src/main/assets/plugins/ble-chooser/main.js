@@ -1,12 +1,12 @@
-/* ble-chooser plugin – beautified Bluetooth device picker (bottom sheet, shadow DOM).
-   Provides BeeApp.chooser.request(options) used by core/webbluetooth.js requestDevice(). */
+/* ble-chooser 插件 – 美化的蓝牙设备选择框（底部弹层，shadow DOM）。
+   提供 BeeApp.chooser.request(options)，供 core/webbluetooth.js 的 requestDevice() 使用。 */
 (function () {
   'use strict';
   var App = window.BeeApp;
   if (!App) return;
   var ID = 'ble-chooser';
   var LAST = 'bee.chooser.last';
-  var zh = App.zh ? App.zh() : /^zh/i.test(navigator.language || 'zh');   // follows the site's language
+  var zh = App.zh ? App.zh() : /^zh/i.test(navigator.language || 'zh');   // 跟随网站的语言
   var T = zh ? {
     title: '连接 BeeSIM', scanning: '正在搜索附近的设备…', found: '已发现 {n} 台设备', done: '搜索完成',
     none: '没有发现设备', tips: ['确认 BeeSIM 已开机并靠近手机', '确认设备没有被其他手机连接', '可点击“重新扫描”再试一次'],
@@ -21,7 +21,7 @@
   function S() { return App.settings(ID); }
   function domErr(name, msg) { try { return new DOMException(msg, name); } catch (e) { var x = new Error(msg); x.name = name; return x; } }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  // localStorage can throw (private mode, storage disabled by policy): never let that break scanning
+  // localStorage 可能抛异常（隐私模式、被策略禁用存储）：绝不能因此让扫描失败
   function lastId() { try { return localStorage.getItem(LAST); } catch (e) { return null; } }
   function level(rssi) { return rssi >= -60 ? 4 : rssi >= -70 ? 3 : rssi >= -82 ? 2 : 1; }
 
@@ -77,9 +77,9 @@
     var host = document.createElement('div');
     host.setAttribute('data-bee-chooser', '');
     host.setAttribute('data-theme', App.theme || 'light');
-    // dark-mode (or the system) can change the theme while the chooser is open (device unlocked
-    // mid-scan, scheduled dark mode...); without this the sheet would be stuck in whatever theme
-    // was active the moment it was built, unlike the rest of the shell which reacts live.
+    // 选择框打开期间，dark-mode（或系统）可能改变主题（扫描中途解锁设备、
+    // 定时深色模式……）；没有这段，弹层会一直停留在创建那一刻的主题，
+    // 而外壳的其他部分都会实时响应。
     var onTheme = function (t) { host.setAttribute('data-theme', t || 'light'); };
     App.on('theme', onTheme);
     var root = host.attachShadow({ mode: 'open' });
@@ -106,9 +106,9 @@
       },
       setError: function (m) { st.textContent = T.error + m; },
       setAuto: function (txt) { auto.hidden = !txt; auto.textContent = txt || ''; },
-      // keyed, in-place rendering: rows are created once and only their signal/name is patched,
-      // so RSSI updates never rebuild the list (no flicker / jumping). Order = discovery order,
-      // the last used device is pinned to the top.
+      // 按 key 原地渲染：每行只创建一次，之后只更新其信号/名称，
+      // 因此 RSSI 更新从不重建列表（不闪烁 / 不跳动）。顺序 = 发现顺序，
+      // 上次使用的设备置顶。
       rows: {},
       render: function (devs) {
         var last = lastId();
@@ -177,10 +177,10 @@
     return ui;
   }
 
-  var active = null;   // cancel() of the sheet currently shown: only one chooser at a time
+  var active = null;   // 当前显示的弹层的 cancel()：同一时间只有一个选择框
 
   function request(opts) {
-    if (active) active();   // a second requestDevice() (double tap) replaces the open sheet
+    if (active) active();   // 第二次 requestDevice()（双击）会替换已打开的弹层
     return App.native.call('prepareScan', []).then(function () {
       if (active) active();
       return new Promise(function (resolve, reject) {
@@ -225,8 +225,8 @@
           ui.scanning = false;
           ui.render(found);
           var reason = d && d.reason;
-          // BleBridge.stopScanEngine() reports a real failure as "error <code>" - anything else
-          // (timeout/restart/replaced/picked/rescan/close) is a normal stop, not a search failure
+          // BleBridge.stopScanEngine() 把真正的失败报告为 "error <code>"——其他任何原因
+          // （timeout/restart/replaced/picked/rescan/close）都是正常停止，不是搜索失败
           if (reason && reason.indexOf('error') === 0) ui.setError(reason);
           else ui.setScanning(false, Object.keys(found).length);
         }

@@ -1,4 +1,4 @@
-// UI tests of the plugins and the settings screen, using REAL taps (adb input) where it matters.
+// 插件与设置页的 UI 测试，关键处使用真实点击（adb input）。
 'use strict';
 const L = require('./lib');
 const B = require('./beesim');
@@ -14,11 +14,10 @@ async function run(s) {
   await B.closeOverlay(p);
   await B.disconnect(p);
 
-  // ---- dark mode default: "default" here means the plugin's own default ('oled', see
-  // dark-mode/plugin.json), not whatever the person running this suite had already chosen for
-  // their own app - that setting is now persisted (ExtPrefs, survives app restarts and even
-  // L.startMain({fresh:true})'s am force-stop/start, which does not clear app data). Force it to
-  // the real default before asserting, then restore whatever it was.
+  // ---- 深色模式默认值：这里的“默认”指插件自身的默认值（'oled'，见
+  // dark-mode/plugin.json），而不是运行本测试套件的人在自己的应用里已选的值——该设置现在会持久保存
+  // （ExtPrefs，应用重启后仍保留，甚至 L.startMain({fresh:true}) 的 am force-stop/start 也不会清掉，
+  // 因为它不清除应用数据）。断言前先强制设为真正的默认值，之后再恢复原值。
   const modeBefore = await p.ev(`BeeApp.settings('dark-mode').mode`);
   await p.ev(`BeeApp.darkMode.set('oled').then(() => true)`);
   await L.sleep(400);
@@ -27,18 +26,18 @@ async function run(s) {
   if (modeBefore != null) {
     await p.ev(`BeeApp.darkMode.set(${JSON.stringify(modeBefore)}).then(() => true)`).catch(() => {});
     await L.sleep(300);
-  }   // else it was never explicitly set - leaving it at 'oled' (the real default) is correct, not a side effect
+  }   // 否则说明从未显式设置过——保持 'oled'（真正的默认值）是正确的，不算副作用
 
-  // ---- floating settings button: real finger tap
+  // ---- 悬浮设置按钮：真实手指点击
   await s.step('fab tap', async () => {
     const c = await fabCenter(p);
     s.check('fab present', !!c, c);
     await p.tapCss(c.x, c.y);
     const opened = await p.waitFor(menuOpen, 2500, 150);
-    await L.sleep(400);                          // the menu must still be open after the synthetic click
+    await L.sleep(400);                          // 合成的 click 之后菜单必须仍然打开
     s.check('fab real tap opens menu (and it stays open)', opened && await p.ev(menuOpen));
     L.screenshot('ui_01_fab_menu');
-    L.back();                                    // back key closes the menu first
+    L.back();                                    // 返回键先关闭菜单
     await L.sleep(600);
     s.check('back key closes fab menu', !await p.ev(menuOpen) && /MainActivity/.test(L.topActivity()));
   });
@@ -49,7 +48,7 @@ async function run(s) {
     await L.sleep(900);
     const c2 = await fabCenter(p);
     s.check('fab drag + dock to the left edge', c2.x < 60 && !await p.ev(menuOpen), { before: c, after: c2 });
-    L.swipePx(c2.x * dpr, top + c2.y * dpr, 1100, top + c.y * dpr, 500);   // drag back to the right
+    L.swipePx(c2.x * dpr, top + c2.y * dpr, 1100, top + c.y * dpr, 500);   // 拖回右侧
     await L.sleep(900);
   });
   await s.step('fab -> settings', async () => {
@@ -65,13 +64,13 @@ async function run(s) {
     s.check('back returns to main', /MainActivity/.test(L.topActivity()), L.topActivity());
   });
 
-  // ---- chooser: rows must be stable while RSSI changes
+  // ---- 选择框：RSSI 变化时各行必须保持稳定
   await s.step('chooser stable rows', async () => {
-    p.close();   // the previous page()/CDP connection (and its adb forward) must not leak
+    p.close();   // 之前的 page()/CDP 连接（及其 adb forward）不能泄漏
     p = await B.mainPage();
     await B.home(p);
-    // "auto-connect the last device" (a persisted user setting) would pick the device after 0.9 s and
-    // close the chooser while this step is still watching its rows: off for this step, restored below
+    // “自动连接上次的设备”（持久保存的用户设置）会在 0.9 秒后选中设备并关闭选择框，而本步骤还在
+    // 观察其中的行：本步骤期间关闭它，结束后在下面恢复
     const autoPick = await p.ev(`BeeApp.settings('ble-chooser').auto_pick_last === true`);
     if (autoPick) await p.ev(`BeeApp.setSetting('ble-chooser', 'auto_pick_last', false).then(() => true)`);
     try {
@@ -81,7 +80,7 @@ async function run(s) {
     await p.ev(`(() => { const sr = __t.chooser(), list = sr.querySelector('.list');
       window.__mut = {added: 0, removed: 0, db: new Set(), scans: 0};
       const id = list.querySelector('.dev').getAttribute('data-id');
-      BeeApp.native.on('scan', d => { if (d.id === id) __mut.scans++; });   // updates the row really received
+      BeeApp.native.on('scan', d => { if (d.id === id) __mut.scans++; });   // 该行实际收到的更新
       list.querySelector('.dev').__mark = 1;
       new MutationObserver(ms => ms.forEach(m => { if (m.target === list) { __mut.added += m.addedNodes.length; __mut.removed += m.removedNodes.length; } }))
         .observe(list, {childList: true});
@@ -89,8 +88,8 @@ async function run(s) {
     })()`);
     await L.sleep(7000);
     const m = await p.ev(`({added: __mut.added, removed: __mut.removed, scans: __mut.scans, dbTexts: __mut.db.size, same: __t.chooser().querySelector('.dev').__mark === 1})`);
-    // the row must have received real updates (a stable RSSI is still re-sent every 400 ms), otherwise
-    // "nothing was rebuilt" proves nothing
+    // 该行必须确实收到过更新（RSSI 不变时也会每 400 ms 重发一次），否则
+    // “什么都没重建”说明不了任何问题
     s.check('rssi updates patch rows in place (no rebuild)', m.removed === 0 && m.same && m.scans >= 3, m);
     L.screenshot('ui_02_chooser');
     L.back();
@@ -102,13 +101,13 @@ async function run(s) {
     }
   });
 
-  // ---- navigation bar follows the theme (native side: JS null must not become the string "null")
+  // ---- 导航栏跟随主题（原生侧：JS 的 null 不能变成字符串 "null"）
   await s.step('navigation bar color', async () => {
     p.close();
     p = await B.mainPage();
     const mode = await p.ev(`BeeApp.settings('dark-mode').mode || 'oled'`);
-    // Java side, read from its debug log: JS null for the status bar must arrive as null
-    // (BleBridge.optStr, not the string "null") and the navigation bar must still be applied
+    // Java 侧，从其调试日志读取：状态栏传入的 JS null 到达时必须仍是 null
+    // （BleBridge.optStr，而不是字符串 "null"），且导航栏仍必须被应用
     const applied = async (js) => {
       L.clearLog();
       await p.ev(js + '.then(() => true)');
@@ -124,10 +123,10 @@ async function run(s) {
       lines = await applied(`BeeApp.darkMode.set(${JSON.stringify(mode)})`);
       s.check(mode + ' mode: navigation bar dark again', lines.some(l => /nav=#(000000|141416)/i.test(l)), lines);
     } finally {
-      // whatever failed above: the user's theme and the bar colours are restored
+      // 无论上面哪里失败：都恢复用户的主题和系统栏颜色
       await p.ev(`BeeApp.darkMode.set(${JSON.stringify(mode)}).then(() => { BeeApp.darkMode.apply(); return true; })`).catch(() => {});
     }
-    // on screen only where the phone has a navigation bar area (gesture navigation may have none)
+    // 只在手机有导航栏区域时检查屏幕像素（手势导航可能没有）
     const dpr = await p.ev('devicePixelRatio'), cssH = await p.ev('innerHeight');
     const px0 = L.pixel(0, 0), navPx = px0.h - L.statusBarPx() - Math.round(cssH * dpr);
     if (navPx >= 8) {
@@ -136,13 +135,13 @@ async function run(s) {
     } else console.log('  (no navigation bar area on this phone: ' + navPx + ' px, on-screen check skipped)');
   });
 
-  // ---- a device name / page message with a line break must not inject HTML into the log page
+  // ---- 含换行的设备名 / 页面消息不能向日志页注入 HTML
   await s.step('log injection', async () => {
     await p.ev(`BeeApp.log('inj-test\\n<img src=x onerror="document.title=\\'PWNED\\'"> I x'); true`);
     await L.sleep(500);
   });
 
-  // ---- settings opened from the launcher shortcut (log page) must be dark too
+  // ---- 从桌面快捷方式打开的设置页（日志页）也必须是深色
   await s.step('shortcut log page theme', async () => {
     L.startSettings('log');
     const sp = await L.page('app.beesim.local');
@@ -152,7 +151,7 @@ async function run(s) {
     s.check('log page via shortcut uses OLED theme', t.theme === 'oled' && t.bg === 'rgb(0, 0, 0)' && t.hasLog, t);
     const inj = await sp.ev(`({img: !!document.querySelector('#log img'), title: document.title, shown: /inj-test\\\\n<img/.test(document.getElementById('log').textContent)})`);
     s.check('log page shows a message with a line break as text (no HTML injection)', !inj.img && inj.title !== 'PWNED' && inj.shown, inj);
-    // second layer (B-R1 as reported): a raw log line that STARTS with HTML must be escaped too
+    // 第二层（按报告的 B-R1）：以 HTML 开头的原始日志行也必须被转义
     const raw = await sp.ev(`(() => { const d = document.createElement('div');
       d.innerHTML = shell.logHtml('<img src=x onerror="document.title=1"> I x\\n12:00:00.000 I <b>bold</b>');
       return { img: !!d.querySelector('img'), b: !!d.querySelector('b'), text: d.textContent }; })()`);
@@ -171,8 +170,8 @@ async function run(s) {
     s.check('back from deep-linked settings closes it', !/SettingsActivity/.test(L.topActivity()), L.topActivity());
   });
 
-  // ---- A-R5: a launcher shortcut (NEW_TASK|CLEAR_TASK, like the system uses) must not kill the
-  // running main screen nor its Bluetooth connection
+  // ---- A-R5：桌面快捷方式（NEW_TASK|CLEAR_TASK，与系统的用法相同）不能杀掉
+  // 正在运行的主界面及其蓝牙连接
   await s.step('shortcut keeps main screen + connection', async () => {
     p.close();
     p = await B.mainPage();
@@ -192,7 +191,7 @@ async function run(s) {
     s.check('main screen survived (same process + same page)', L.pid() === pid0 && after.mark === mark, { pid0, pid: L.pid(), mark, after });
     s.check('Bluetooth stayed connected', after.connected, after);
     await B.disconnect(p);
-    p.close();   // last page() connection of the suite - nothing reassigns or closes it otherwise
+    p.close();   // 本测试套件的最后一个 page() 连接——否则没有别处会重新赋值或关闭它
   });
 }
 

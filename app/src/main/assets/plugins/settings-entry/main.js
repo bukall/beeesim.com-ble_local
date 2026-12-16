@@ -1,11 +1,11 @@
-/* settings-entry plugin – draggable floating button with a small menu (shadow DOM, does not touch the site DOM). */
+/* settings-entry 插件 – 可拖动的悬浮按钮，带一个小菜单（shadow DOM，不碰网站 DOM）。 */
 (function () {
   'use strict';
   var App = window.BeeApp;
   if (!App) return;
   var ID = 'settings-entry';
   var POS = 'bee.fab.pos';
-  var zh = App.zh ? App.zh() : /^zh/i.test(navigator.language || 'zh');   // follows the site's language
+  var zh = App.zh ? App.zh() : /^zh/i.test(navigator.language || 'zh');   // 跟随网站的语言
   var T = zh ? { settings: 'App 设置', theme: '切换主题', light: '浅色', oled: 'OLED 纯黑', dark: '深色', ver: '源码版本' }
              : { settings: 'App settings', theme: 'Toggle theme', light: 'Light', oled: 'OLED black', dark: 'Dark', ver: 'Source' };
   function S() { return App.settings(ID); }
@@ -50,8 +50,8 @@
     function size() { return SIZES[S().size] || 48; }
     function clamp(x, y) {
       var w = innerWidth, h = innerHeight, s = size();
-      // on a short/narrow window the naive min/max bounds can invert (max < min), which would push
-      // the button off-screen instead of just clamping it to one edge - keep max >= min always.
+      // 窗口很矮/很窄时，简单的 min/max 边界可能颠倒（max < min），会把按钮推出屏幕，
+      // 而不是仅仅把它限制在某一边 - 所以始终保证 max >= min。
       var minX = 6, maxX = Math.max(minX, w - s - 6);
       var minY = 56, maxY = Math.max(minY, h - s - 72);
       return { x: Math.max(minX, Math.min(maxX, x)), y: Math.max(minY, Math.min(maxY, y)) };
@@ -65,15 +65,15 @@
     }
     var pos;
     try { pos = JSON.parse(localStorage.getItem(POS)); } catch (e) { }
-    // a corrupted/edited value could parse into something that isn't {x,y} with finite numbers
+    // 损坏/被改过的值可能解析成不是由有限数字组成的 {x,y} 的东西
     if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number' || !isFinite(pos.x) || !isFinite(pos.y)) pos = null;
     if (!pos) pos = { x: innerWidth - size() - 10, y: innerHeight * 0.62 };
     applyStyle();
     pos = place(pos);
 
-    // drag (pointer events) + tap (click event).
-    // The menu must open on 'click', not on 'pointerup': the click that the browser synthesizes
-    // after pointerup would otherwise land on the freshly created backdrop and close the menu at once.
+    // 拖动（pointer 事件）+ 点击（click 事件）。
+    // 菜单必须在 'click' 时打开，而不是 'pointerup'：否则浏览器在 pointerup 之后合成的 click
+    // 会落到刚创建的背景遮罩上，立刻把菜单关掉。
     var start = null, moved = false, suppressClick = false;
     fab.addEventListener('pointerdown', function (e) {
       start = { x: e.clientX, y: e.clientY, px: pos.x, py: pos.y, id: e.pointerId };
@@ -109,7 +109,7 @@
     });
     addEventListener('resize', function () { pos = place(pos); });
 
-    // menu
+    // 菜单
     var menuEl = null, veil = null, removeBack = null;
     function closeMenu() {
       if (menuEl) { menuEl.remove(); veil.remove(); menuEl = veil = null; }
@@ -134,7 +134,7 @@
       var s = size(), mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
       var left = pos.x + s / 2 < innerWidth / 2 ? pos.x : pos.x + s - mw;
       var top = pos.y - mh - 8 < 40 ? pos.y + s + 8 : pos.y - mh - 8;
-      // the button can be dragged close to the bottom edge too - clamp so the menu never falls off-screen
+      // 按钮也可能被拖到靠近底边的位置 - 做限制，保证菜单永远不会超出屏幕
       top = Math.max(8, Math.min(innerHeight - mh - 8, top));
       menuEl.style.left = Math.max(8, Math.min(innerWidth - mw - 8, left)) + 'px';
       menuEl.style.top = top + 'px';
@@ -148,7 +148,7 @@
         if (a === 'settings') App.openSettings();
         if (a === 'theme' && App.darkMode) App.darkMode.toggle().then(function (m) {
           App.toast((zh ? '已切换为：' : 'Theme: ') + (m === 'light' ? T.light : T[m] || m));
-        });
+        }, function () { /* 设置保存失败：dark-mode 已经记录，这里不再抛未处理的 rejection */ });
       });
       removeBack = App.pushBack(closeMenu);
     }

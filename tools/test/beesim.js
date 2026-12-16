@@ -1,8 +1,8 @@
-// BeeSIM-page specific helpers on top of lib.js (selectors of beeesim.com/ble v2.3.x).
+// 基于 lib.js 的 BeeSIM 页面专用辅助函数（选择器对应 beeesim.com/ble v2.3.x）。
 'use strict';
 const L = require('./lib');
 
-/** installs window.__t helpers in the main page */
+/** 在主页面安装 window.__t 辅助函数 */
 async function install(p) {
   await p.ev(`window.__t = {
     r: () => document.querySelector('#app').__vue_app__.config.globalProperties.$router,
@@ -38,12 +38,12 @@ async function home(p) {
   await L.sleep(900);
 }
 
-/** opens the chooser (plugin sheet), waits for a BeeSIM device and picks it. Returns device name. */
+/** 打开选择框（插件面板），等待出现 BeeSIM 设备并选中它。返回设备名。 */
 async function connect(p, { timeout = 25000 } = {}) {
   await home(p);
   if (await p.ev('__t.connected()')) return p.ev(`__t.btCard().innerText.match(/BeeSIM-\\w+/)?.[0] || 'connected'`);
-  // the site remembers the last device ("设备断开自动重连"): then it reconnects directly without a chooser.
-  // A click right after a disconnect can be swallowed, so retry a few times.
+  // 网站会记住上次的设备（“设备断开自动重连”）：此时直接重连，不弹选择框。
+  // 刚断开后立即点击可能被吞掉，所以重试几次。
   let st = null;
   for (let attempt = 0; attempt < 3 && !st; attempt++) {
     await L.sleep(attempt ? 1500 : 300);
@@ -72,7 +72,7 @@ async function disconnect(p) {
 async function profiles(p) {
   return p.ev(`[...document.querySelectorAll('main h2.text-sm.font-semibold')].filter(h => /^\\d{18,20}F?$/.test((h.nextElementSibling || {}).textContent || '')).map(h => h.textContent)`);
 }
-/** main page connection with helpers installed (starts the app if needed) */
+/** 已安装辅助函数的主页面连接（必要时启动应用） */
 async function mainPage({ fresh = false } = {}) {
   if (fresh || !L.pid()) { L.startMain({ fresh }); await L.sleep(3500); }
   const p = await L.page('beeesim.com/ble');

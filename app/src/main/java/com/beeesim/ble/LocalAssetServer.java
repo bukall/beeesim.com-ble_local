@@ -20,29 +20,29 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Serves the ACTIVE source version from the APK / app storage so the app works fully offline.
+ * 从 APK / 应用存储中提供当前版本的源文件，使应用可以完全离线运行。
  *
- *   https://beeesim.com/ble/__core__/x        -> assets/core/x                 (bridge, plugin host)
- *   https://beeesim.com/ble/__plugins__/id/x  -> plugin file (version-local first, then built-in)
- *   https://beeesim.com/ble/...               -> &lt;version&gt;/site/ble/...       (SPA routes -> index.html)
- *   https://beeesim.com/static/...            -> &lt;version&gt;/site/static/...    (if mirrored)
- *   https://&lt;other host&gt;/...                  -> &lt;version&gt;/site/ext/&lt;host&gt;/... (if mirrored)
+ *   https://beeesim.com/ble/__core__/x        -> assets/core/x                 （桥接、插件宿主）
+ *   https://beeesim.com/ble/__plugins__/id/x  -> 插件文件（先找版本内的，再找内置的）
+ *   https://beeesim.com/ble/...               -> &lt;version&gt;/site/ble/...       （SPA 路由 -> index.html）
+ *   https://beeesim.com/static/...            -> &lt;version&gt;/site/static/...    （如已镜像）
+ *   https://&lt;other host&gt;/...                  -> &lt;version&gt;/site/ext/&lt;host&gt;/... （如已镜像）
  *
- * index.html is served with the core scripts and the enabled plugins injected into &lt;head&gt;;
- * the original file is never changed. Everything else (e.g. /fetch/... API calls) goes to the network.
+ * 返回 index.html 时会把核心脚本和已启用的插件注入到 &lt;head&gt;；原文件从不修改。
+ * 其余请求（如 /fetch/... API 调用）都走网络。
  */
 final class LocalAssetServer {
     static final String HOST = "beeesim.com";
     /**
-     * Secret handed to the page in window.__BEE_BOOT__ and required by every native bridge call.
-     * addJavascriptInterface exposes the bridge to ALL frames; a cross-origin iframe cannot read the
-     * parent's variables nor (no CORS header on our own files) fetch index.html, so it cannot call in.
+     * 通过 window.__BEE_BOOT__ 交给页面的密钥，每次原生桥接调用都必须携带。
+     * addJavascriptInterface 会把桥接暴露给所有 frame；跨源 iframe 既读不到父页面的变量，
+     * 也无法 fetch index.html（我们自己的文件不带 CORS 头），因此无法调用进来。
      */
     private static final String TOKEN = newToken();
     private final Context ctx;
     private final VersionManager vm;
     private final PluginManager pm;
-    /** active version + its plugins, swapped as one immutable snapshot (requests are served in parallel) */
+    /** 当前版本 + 其插件，作为一个不可变快照整体替换（请求是并行处理的） */
     private static final class State {
         final VersionManager.Version version;
         final List<PluginManager.Plugin> plugins;
@@ -73,10 +73,85 @@ final class LocalAssetServer {
         return s.toString();
     }
 
-    /** constant-time comparison with the page token */
-    static boolean checkToken(String t) {
-        return t != null && java.security.MessageDigest.isEqual(
-                t.getBytes(StandardCharsets.UTF_8), TOKEN.getBytes(StandardCharsets.UTF_8));
+    /**
+     * 文档序号：每次为主框架返回 index.html（= 一个新文档）时加 1，写进该文档拿到的令牌
+     * （`<密钥>.<序号>`）。桥接调用因此自带“是哪个文档发出的”，不依赖 onPageStarted 到达的时机
+     * （新内核在导航提交后才异步投递它，新文档最早的调用可能先到）。见 BleBridge.gate。
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger DOC = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** 最近一次返回给主框架的文档序号 */
+    static int lastDoc() { return DOC.get(); }
+
+    /** 最近返回过首页的主框架 URL（去掉 #片段）→ 文档序号；只留最近 16 个，同一 URL 记最新的那次 */
+    private static final java.util.Map<String, Integer> SERVED = new java.util.LinkedHashMap<String, Integer>() {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Integer> e) { return size() > 16; }
+    };
+
+    static String pageKey(String url) {
+        if (url == null) return "";
+        int h = url.indexOf('#');
+        return h < 0 ? url : url.substring(0, h);
+    }
+
+    /** 主框架请求开始时调用：这个 URL 这次不一定还返回首页（404、读取失败、非 GET），旧记录不能再用 */
+    static void forgetServed(String url) {
+        synchronized (SERVED) { SERVED.remove(pageKey(url)); }
+    }
+
+    static void rememberServed(String url, int doc) {
+        synchronized (SERVED) {
+            String k = pageKey(url);
+            SERVED.remove(k);   // 重新放到最后：保留的是最近的
+            SERVED.put(k, doc);
+        }
+    }
+
+    /**
+     * 为主框架首页分配新序号并登记 URL，两步在同一把锁内完成：否则 onPageStarted 可能恰好在“序号已 +1、
+     * 还没登记”的瞬间读到 -1 和最新序号，把下限提到比正在加载的新文档还高（见 pageStartTarget）。
+     */
+    static int newDocFor(String url) {
+        synchronized (SERVED) {
+            int doc = DOC.incrementAndGet();
+            rememberServed(url, doc);
+            return doc;
+        }
+    }
+
+    /**
+     * onPageStarted(url) 时应有的下限（见 DocGate.pageStartTarget），在与 newDocFor 同一把锁内读取
+     * “url 的序号”和“最新序号”，两者总是一致的快照。
+     */
+    static int pageStartTarget(String url) {
+        synchronized (SERVED) {
+            return DocGate.pageStartTarget(servedDoc(url), DOC.get());
+        }
+    }
+
+    /** url 最近一次返回首页时的文档序号；不是返回过首页的页面（404、图片、错误页、外站）返回 -1 */
+    static int servedDoc(String url) {
+        synchronized (SERVED) {
+            Integer d = SERVED.get(pageKey(url));
+            return d == null ? -1 : d;
+        }
+    }
+
+    static String tokenFor(int doc) { return TOKEN + "." + doc; }
+
+    /** 校验页面令牌（密钥部分常量时间比较）；返回令牌里的文档序号，令牌无效时返回 -1 */
+    static int tokenDoc(String t) {
+        if (t == null) return -1;
+        int dot = t.lastIndexOf('.');
+        if (dot < 0) return -1;
+        String key = t.substring(0, dot);
+        if (!java.security.MessageDigest.isEqual(key.getBytes(StandardCharsets.UTF_8), TOKEN.getBytes(StandardCharsets.UTF_8))) return -1;
+        try {
+            int d = Integer.parseInt(t.substring(dot + 1));
+            return d >= 0 ? d : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     static boolean isAppHost(String host) {
@@ -86,20 +161,23 @@ final class LocalAssetServer {
     }
 
     WebResourceResponse handle(WebResourceRequest req) {
-        final State s = state;          // one consistent snapshot per request, no global lock
+        final State s = state;          // 每个请求使用一份一致的快照，无需全局锁
         final VersionManager.Version version = s.version;
         final List<PluginManager.Plugin> plugins = s.plugins;
+        // 同一 URL 之前返回过首页、这次返回的却不是首页时，onPageStarted 会查到旧序号而不作废旧文档：
+        // 凡是主框架请求，先删掉该 URL 的记录，只有 serveIndex 真的返回首页才重新登记（见 BleBridge.pageStarted）
+        if (req.isForMainFrame() && req.getUrl() != null) forgetServed(req.getUrl().toString());
         if (!"GET".equalsIgnoreCase(req.getMethod()) || version == null) return null;
         Uri u = req.getUrl();
         String scheme = u.getScheme();
-        // only the https origin is served offline (and trusted by the bridge); http is left to the
-        // network, where cleartext is refused anyway
+        // 只有 https 源会离线提供（并被桥接信任）；http 交给网络，
+        // 而网络那边本来就拒绝明文流量
         if (!"https".equalsIgnoreCase(scheme)) return null;
         String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
         String path = u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath();
         if (isAppHost(host)) {
-            // anything under our own host must never silently fall through to the real network
-            // (see the comment below): a read failure here is a 404, not null.
+            // 我们自己 host 下的任何请求都绝不能悄悄落到真实网络
+            // （见下方注释）：这里读取失败返回 404，而不是 null。
             try {
                 if (path.startsWith("/ble/__core__/")) {
                     String a = "core/" + path.substring("/ble/__core__/".length());
@@ -117,19 +195,19 @@ final class LocalAssetServer {
                 if (path.equals("/ble") || path.startsWith("/ble/")) {
                     String rel = path.equals("/ble") ? "/ble/" : path;
                     if (rel.endsWith("/")) rel += "index.html";
-                    if (rel.equals("/ble/index.html")) return serveIndex(version, plugins);
+                    if (rel.equals("/ble/index.html")) return serveIndex(version, plugins, req.isForMainFrame(), u.toString());
                     if (vm.exists(version, "site" + rel)) return response(rel, vm.open(version, "site" + rel), false);
                     String last = rel.substring(rel.lastIndexOf('/') + 1);
-                    if (!last.contains(".")) return serveIndex(version, plugins);   // vue-router history route
-                    // Everything under /ble/ belongs to exactly this version (build files, images,
-                    // favicons): never mix in a file of another version from the network (offline it
-                    // would fail anyway) -> a clear 404. The site's API is /fetch/..., not under /ble/.
+                    if (!last.contains(".")) return serveIndex(version, plugins, req.isForMainFrame(), u.toString());   // vue-router history 路由
+                    // /ble/ 下的一切都只属于这个版本（构建产物、图片、
+                    // favicon）：绝不从网络混入其他版本的文件（离线时
+                    // 反正也会失败）-> 直接明确返回 404。网站的 API 是 /fetch/...，不在 /ble/ 下。
                     android.util.Log.w("BeeSIM", "missing in version " + version.id + ": " + rel);
                     return notFound();
                 }
-                // /static/ (shared images of beeesim.com, also referenced by online data such as
-                // operator logos that cannot be mirrored) is not version specific: mirrored files are
-                // served offline, anything else may still come from the network.
+                // /static/（beeesim.com 的共享图片，在线数据也会引用，例如无法镜像的
+                // 运营商 logo）与版本无关：已镜像的文件离线提供，
+                // 其余的仍可从网络获取。
                 if (path.startsWith("/static/") && vm.exists(version, "site" + path))
                     return response(path, vm.open(version, "site" + path), false);
                 return null;
@@ -138,10 +216,10 @@ final class LocalAssetServer {
             }
         }
         try {
-            // third-party files (icon font from at.alicdn.com...) are loaded cross-origin: keep CORS open
+            // 第三方文件（来自 at.alicdn.com 的图标字体等）是跨源加载的：保持 CORS 开放
             String ext = "site/ext/" + host + path;
             if (vm.exists(version, ext)) return response(path, vm.open(version, ext), true);
-        } catch (IOException ignored) { }   // not our own host: fall through to the real network, as designed
+        } catch (IOException ignored) { }   // 不是我们自己的 host：按设计落到真实网络
         return null;
     }
 
@@ -150,8 +228,8 @@ final class LocalAssetServer {
         return null;
     }
 
-    /** boot info handed to the page (window.__BEE_BOOT__) */
-    private JSONObject boot(VersionManager.Version version, List<PluginManager.Plugin> plugins) throws Exception {
+    /** 交给页面的启动信息（window.__BEE_BOOT__） */
+    private JSONObject boot(VersionManager.Version version, List<PluginManager.Plugin> plugins, String token) throws Exception {
         JSONObject b = new JSONObject();
         JSONObject app = new JSONObject();
         String vn = "1";
@@ -169,8 +247,8 @@ final class LocalAssetServer {
         b.put("site", version.toJson());
         b.put("systemDark", (ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES);
-        b.put("theme", pm.theme(version));   // the version being served, not the one chosen in Settings
-        b.put("token", TOKEN);
+        b.put("theme", pm.theme(version));   // 取正在提供的版本，而不是设置里选中的版本
+        b.put("token", token);
         JSONArray arr = new JSONArray();
         for (PluginManager.Plugin p : plugins) {
             if (!pm.isEnabled(version, p)) continue;
@@ -187,32 +265,41 @@ final class LocalAssetServer {
     }
 
     /**
-     * Defuses JSON text so it is safe to paste straight into an inline &lt;script&gt; block: closes
-     * "</script"/"<!--" from breaking out of the tag early, and escapes the two JS line terminators
-     * (U+2028/2029) that older engines reject inside string literals. Defense in depth only - every
-     * value that goes into this JSON today comes from either this app's own code or the mirrored
-     * website's own files (device model string, version metadata), none of it page-controlled.
+     * 对 JSON 文本做无害化处理，使其可以直接粘贴进内联 &lt;script&gt; 块：防止
+     * "</script"/"<!--" 提前跳出标签，并转义两个 JS 行终止符
+     * （U+2028/2029，旧引擎不允许它们出现在字符串字面量中）。这只是纵深防御——如今写进这段 JSON 的
+     * 每个值都来自本应用自己的代码或被镜像网站自身的文件（设备型号字符串、版本元数据），
+     * 没有任何一项受页面控制。
      */
     private static String escapeForInlineScript(String json) {
         return json.replace("</", "<\\/").replace("<!--", "<\\!--").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
     }
 
-    private WebResourceResponse serveIndex(VersionManager.Version version, List<PluginManager.Plugin> plugins) throws IOException {
+    private WebResourceResponse serveIndex(VersionManager.Version version, List<PluginManager.Plugin> plugins,
+                                           boolean mainFrame, String pageUrl) throws IOException {
         String html = VersionManager.readString(vm.open(version, "site/ble/index.html"));
+        String token;
+        if (mainFrame) {
+            int doc = newDocFor(pageUrl);   // onPageStarted(url) 据此知道提交的是哪个文档（BleBridge.pageStarted）
+            token = tokenFor(doc);
+        } else {
+            // 子框架（正常不会出现）不给有效令牌：它的调用一律静默丢弃，也不会把下限抬到主框架尚未提交的文档
+            token = "";
+        }
         StringBuilder inj = new StringBuilder("\n");
         try {
             inj.append("    <script>window.__BEE_BOOT__=")
-                    .append(escapeForInlineScript(boot(version, plugins).toString()))
+                    .append(escapeForInlineScript(boot(version, plugins, token).toString()))
                     .append(";</script>\n");
         } catch (Exception e) {
-            inj.append("    <script>window.__BEE_BOOT__={plugins:[],token:\"").append(TOKEN).append("\"};</script>\n");
+            inj.append("    <script>window.__BEE_BOOT__={plugins:[],token:\"").append(token).append("\"};</script>\n");
         }
         inj.append("    <script src=\"/ble/__core__/bridge.js\"></script>\n");
         inj.append("    <script src=\"/ble/__core__/webbluetooth.js\"></script>\n");
         StringBuilder late = new StringBuilder();
         for (PluginManager.Plugin p : plugins) {
             if (!pm.isEnabled(version, p)) continue;
-            if (!SAFE_NAME.matcher(p.id).matches()) continue;   // ids/file names go into HTML attributes
+            if (!SAFE_NAME.matcher(p.id).matches()) continue;   // id/文件名会写进 HTML 属性
             String base = "/ble/__plugins__/" + p.id + "/";
             boolean end = "document_end".equals(p.runAt);
             StringBuilder t = end ? late : inj;
@@ -222,33 +309,53 @@ final class LocalAssetServer {
             }
             for (String j : p.js) {
                 if (!SAFE_PATH.matcher(j).matches()) continue;
-                // document_end = after the website's own (deferred, type=module) scripts have run, i.e.
-                // the app is mounted: a deferred module runs after the site's module scripts, in order
+                // document_end = 在网站自己的（deferred、type=module）脚本运行之后，即
+                // 应用已挂载：deferred 的 module 会按顺序在网站的 module 脚本之后运行
                 t.append("    <script data-bee-plugin=\"").append(p.id).append("\"")
                         .append(end ? " type=\"module\"" : "").append(" src=\"").append(base).append(j).append("\"></script>\n");
             }
         }
-        // <head> may carry attributes (<head lang=...>): insert right after the tag, whatever it looks like
+        // <head> 可能带属性（<head lang=...>）：不管它长什么样，都紧接在该标签之后插入
         java.util.regex.Matcher hm = HEAD.matcher(html);
         if (hm.find()) html = html.substring(0, hm.end()) + inj + html.substring(hm.end());
         else {
-            // no <head>: after the doctype, never before it (that would switch the page to quirks mode)
+            // 没有 <head>：插在 doctype 之后，绝不能在它之前（否则页面会切到 quirks 模式）
             java.util.regex.Matcher dm = DOCTYPE.matcher(html);
             int at = dm.find() ? dm.end() : 0;
             html = html.substring(0, at) + inj + html.substring(at);
         }
         if (late.length() > 0) {
-            // case-insensitive search on the original string, not toLowerCase()+indexOf: a few
-            // locales (e.g. Turkish dotless i) change string length on case folding, which would
-            // shift the index out from under the original (unfolded) string.
-            java.util.regex.Matcher bm = java.util.regex.Pattern.compile("</body>", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(html);
-            int b = -1;
-            while (bm.find()) b = bm.start();   // last occurrence, same as lastIndexOf
+            // 最后一个不在 <script> 内容里的 </body>（内联脚本的字符串里可能出现 "</body>" 字面量，
+            // 插到那里会破坏脚本甚至被 </script> 提前截断）。匹配本身大小写不敏感，
+            // 不用 toLowerCase()+indexOf：少数 locale（如土耳其语的无点 i）会改变字符串长度导致下标偏移。
+            int b = lastBodyClose(html);
             html = b >= 0 ? html.substring(0, b) + late + html.substring(b) : html + late;
         }
-        return response("index.html", new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)), false);
+        WebResourceResponse r = response("index.html", new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)), false);
+        // 每个文档的令牌都不同：首页不能被缓存，也不进往返缓存（bfcache 恢复的页面会带着旧序号，
+        // 之后的原生调用都会被当成旧页面拒绝；bridge.js 另有 pageshow 兜底重载）
+        r.getResponseHeaders().put("Cache-Control", "no-store");
+        return r;
     }
 
+    /** 最后一个不在 <script>…</script> 区间内的 </body> 位置；没有则返回 -1 */
+    static int lastBodyClose(String html) {
+        java.util.List<int[]> scripts = new java.util.ArrayList<>();
+        java.util.regex.Matcher sm = SCRIPT.matcher(html);
+        while (sm.find()) scripts.add(new int[]{sm.start(), sm.end()});
+        java.util.regex.Matcher bm = BODY_END.matcher(html);
+        int found = -1;
+        while (bm.find()) {
+            int at = bm.start();
+            boolean inScript = false;
+            for (int[] r : scripts) if (at >= r[0] && at < r[1]) { inScript = true; break; }
+            if (!inScript) found = at;
+        }
+        return found;
+    }
+
+    private static final java.util.regex.Pattern SCRIPT = java.util.regex.Pattern.compile("<script\\b[^>]*>[\\s\\S]*?</script\\s*>", java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern BODY_END = java.util.regex.Pattern.compile("</body>", java.util.regex.Pattern.CASE_INSENSITIVE);
     private static final java.util.regex.Pattern HEAD = java.util.regex.Pattern.compile("<head(\\s[^>]*)?>", java.util.regex.Pattern.CASE_INSENSITIVE);
     private static final java.util.regex.Pattern DOCTYPE = java.util.regex.Pattern.compile("^\\s*<!doctype[^>]*>", java.util.regex.Pattern.CASE_INSENSITIVE);
     private static final java.util.regex.Pattern SAFE_NAME = java.util.regex.Pattern.compile("[A-Za-z0-9._-]+");
@@ -259,7 +366,7 @@ final class LocalAssetServer {
                 new HashMap<>(), new ByteArrayInputStream(new byte[0]));
     }
 
-    /** cors: add Access-Control-Allow-Origin:* (only for mirrored third-party files, never for our own) */
+    /** cors：添加 Access-Control-Allow-Origin:*（仅用于镜像的第三方文件，我们自己的文件从不添加） */
     static WebResourceResponse response(String name, InputStream in, boolean cors) {
         String mime = mime(name);
         Map<String, String> h = new HashMap<>();

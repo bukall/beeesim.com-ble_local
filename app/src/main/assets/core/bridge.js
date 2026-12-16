@@ -1,22 +1,22 @@
 /*
- * BeeSIM offline app – core bridge & plugin host (injected before the website's own scripts).
- * The website source is NOT modified; everything here is added at runtime.
+ * BeeSIM 离线应用 – 核心桥接与插件宿主（在网站自身脚本之前注入）。
+ * 不修改网站源码；这里的一切都在运行时添加。
  *
- *   window.BeeApp  – API for plugins (settings, events, routing, native calls, hooks, toast)
- *   window.__beeBLE – channel used by the native side to resolve calls / push events
+ *   window.BeeApp  – 供插件使用的 API（设置、事件、路由、原生调用、hooks、toast）
+ *   window.__beeBLE – 原生侧用来完成调用 / 推送事件的通道
  */
 (function () {
   'use strict';
   var N = window.BeeBLE;
   if (window.BeeApp) return;
   var boot = window.__BEE_BOOT__ || { plugins: [] };
-  // secret required by the native bridge; kept in this closure only (see LocalAssetServer.TOKEN)
+  // 原生桥接所需的令牌（`<密钥>.<文档序号>`，见 LocalAssetServer.tokenFor / tokenDoc）；只保存在这个闭包里
   var TOKEN = boot.token || '';
   try { delete boot.token; } catch (e) { boot.token = undefined; }
 
-  // ------------------------------------------------------------------ native channel
-  // call ids start at a random offset for every page load, so a late native answer that belongs to a
-  // previous page (reload, language switch) can never resolve a call of the new page
+  // ------------------------------------------------------------------ 原生通道
+  // 每次页面加载时调用 id 从随机偏移开始，这样属于上一个页面（重新加载、切换语言）的迟到原生应答
+  // 永远不会完成新页面的调用
   var seq = Math.floor(Math.random() * 0x3fffffff), pending = {}, nativeListeners = {};
   function domErr(name, msg) {
     try { return new DOMException(msg, name); } catch (e) { var er = new Error(msg); er.name = name; return er; }
@@ -30,6 +30,25 @@
       catch (e) { delete pending[id]; reject(e); }
     });
   }
+  // 立即发一个空调用：原生侧据此记下本文档的序号，更早文档仍在排队的调用随即作废、资源随即清理（见 BleBridge.gate / DocGate）
+  call('hello', []).then(function () {
+    // 报到成功：清掉自愈重载的防循环标记
+    try { sessionStorage.removeItem('__beeHelloReload'); } catch (e) { }
+  }, function (e) {
+    // 原生侧的下限被提到本文档之上（见 BleBridge.gate 的已知残留）：重新加载一次拿到新序号。
+    // 用 sessionStorage 防循环：万一重载后仍被拒，不再无限刷新
+    if (e && e.name === 'AbortError') {
+      try {
+        if (!sessionStorage.getItem('__beeHelloReload')) {
+          sessionStorage.setItem('__beeHelloReload', '1');
+          location.reload();
+        }
+      } catch (x) { }
+    }
+  });
+  // 从往返缓存（bfcache）恢复的页面带着旧令牌，原生调用会全部被拒；它的蓝牙连接也已在离开时断开：重新加载
+  window.addEventListener('pageshow', function (e) { if (e && e.persisted) location.reload(); });
+
   window.__beeBLE = {
     _resolve: function (id, v) { var p = pending[id]; if (p) { delete pending[id]; p.resolve(v); } },
     _reject: function (id, name, msg) { var p = pending[id]; if (p) { delete pending[id]; p.reject(domErr(name, msg)); } },
@@ -38,7 +57,7 @@
     }
   };
 
-  // ------------------------------------------------------------------ events
+  // ------------------------------------------------------------------ 事件
   var listeners = {};
   function on(evt, fn) { (listeners[evt] = listeners[evt] || []).push(fn); return function () { off(evt, fn); }; }
   function off(evt, fn) { var l = listeners[evt]; if (l) { var i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); } }
@@ -46,7 +65,7 @@
     (listeners[evt] || []).slice().forEach(function (f) { try { f(data); } catch (e) { console.error('[BeeApp]', evt, e); } });
   }
 
-  // ------------------------------------------------------------------ hooks (value filters)
+  // ------------------------------------------------------------------ hooks（值过滤器）
   var hooks = {};
   function hook(name, fn) { (hooks[name] = hooks[name] || []).push(fn); }
   function applyHooks(name, v) {
@@ -54,7 +73,7 @@
     return v;
   }
 
-  // ------------------------------------------------------------------ plugin registry & settings
+  // ------------------------------------------------------------------ 插件注册表与设置
   var plugins = {};
   (boot.plugins || []).forEach(function (p) { plugins[p.id] = { id: p.id, name: p.name, version: p.version, base: p.base, settings: p.settings || {} }; });
 
@@ -63,10 +82,11 @@
     if (!plugins[id]) return Promise.resolve();
     plugins[id].settings[key] = value;
     emit('setting:' + id, { key: key, value: value });
-    return call('setPluginSetting', [id, key, value]).catch(function () {});
+    // 不吞掉失败：调用方（例如 es9-direct 把宽松 TLS 恢复为标准）需要知道设置是否真的保存成功
+    return call('setPluginSetting', [id, key, value]);
   }
 
-  // ------------------------------------------------------------------ routing (vue-router uses history API)
+  // ------------------------------------------------------------------ 路由（vue-router 使用 history API）
   function route() { return location.pathname.replace(/^\/ble/, '') || '/'; }
   var lastRoute = null;
   function checkRoute() {
@@ -79,7 +99,7 @@
   });
   window.addEventListener('popstate', function () { setTimeout(checkRoute, 0); });
 
-  // ------------------------------------------------------------------ theme-color -> status bar
+  // ------------------------------------------------------------------ theme-color -> 状态栏
   var lastColor = null;
   function pushThemeColor() {
     var m = document.querySelector('meta[name="theme-color"]');
@@ -104,11 +124,10 @@
     setTimeout(function () { el.style.opacity = '0'; setTimeout(function () { el.remove(); }, 250); }, ms || 1800);
   }
 
-  // ------------------------------------------------------------------ wake lock
-  // Always the native implementation (FLAG_KEEP_SCREEN_ON): depending on the WebView version
-  // navigator.wakeLock is missing, or present but rejected by the embedder, and a firmware upgrade
-  // must never let the screen (and with it the BLE transfer) go to sleep.
-  // Several sentinels may be held at once: the screen stays on until the last one is released.
+  // ------------------------------------------------------------------ 屏幕常亮（wake lock）
+  // 始终使用原生实现（FLAG_KEEP_SCREEN_ON）：视 WebView 版本不同，navigator.wakeLock 可能不存在，
+  // 或存在但被宿主拒绝；而固件升级时绝不能让屏幕（连同 BLE 传输）休眠。
+  // 可同时持有多个 sentinel：直到最后一个被释放，屏幕才不再常亮。
   var wakeHeld = 0;
   try {
     Object.defineProperty(navigator, 'wakeLock', {
@@ -135,14 +154,14 @@
     });
   } catch (e) { console.error('[BeeApp] wakeLock polyfill failed', e); }
 
-  // ------------------------------------------------------------------ clipboard (native, no permission prompt)
+  // ------------------------------------------------------------------ 剪贴板（原生实现，无权限弹窗）
   var nativeWrite = function (t) { return call('copyText', [String(t)]).then(function () {}); };
-  // like Chrome, reading needs a user gesture (paste button...): no silent clipboard reads
+  // 与 Chrome 一样，读取需要用户手势（粘贴按钮等）：不允许静默读取剪贴板
   var nativeRead = function () {
     var ua = navigator.userActivation;
-    // on a WebView old enough to not expose navigator.userActivation at all, there is no way to
-    // verify a gesture was present - failing closed (like Chrome's stated intent above) instead of
-    // silently letting every read through keeps behavior consistent across WebView versions
+    // 在旧到根本没有 navigator.userActivation 的 WebView 上，无法确认是否有用户手势——
+    // 默认拒绝（fail closed，与上面所说 Chrome 的意图一致），而不是静默放行所有读取，
+    // 这样各 WebView 版本的行为保持一致
     if (!ua || !ua.isActive) return Promise.reject(domErr('NotAllowedError', 'Read permission denied.'));
     return call('readText', []);
   };
@@ -155,7 +174,7 @@
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: nativeWrite, readText: nativeRead }, configurable: true });
   }
 
-  // ------------------------------------------------------------------ downloads (FileSaver uses <a download href=blob:>)
+  // ------------------------------------------------------------------ 下载（FileSaver 使用 <a download href=blob:>）
   function saveUrl(url, name) {
     return fetch(url).then(function (r) { return r.blob(); }).then(function (blob) {
       return new Promise(function (resolve, reject) {
@@ -169,7 +188,7 @@
       });
     }).catch(function (e) {
       console.error('download failed', e);
-      // tell the user (native toast; the site itself shows nothing when a download fails)
+      // 告知用户（原生 toast；下载失败时网站本身什么也不显示）
       call('toast', [(lang() === 'zh-CN' ? '下载失败：' : 'Download failed: ') + ((e && e.message) || e)]).catch(function () {});
     });
   }
@@ -182,25 +201,60 @@
     if (isLocalDownload(this)) { saveUrl(this.href, this.download); return; }
     return origClick.apply(this, arguments);
   };
+  // 正在派发的下载点击事件的“已保存”标记栈：只在一次 dispatchEvent 内有效，
+  // 不往事件对象上留属性（同一事件再次派发时仍会保存）
+  var dispatchSaves = [];
+  /** 造一个可取消的事件副本，尽量保留原事件的坐标 / 按键 / 修饰键等信息 */
+  function cancelableCopy(ev) {
+    var o = { bubbles: ev.bubbles, cancelable: true, composed: ev.composed };
+    if (typeof MouseEvent === 'function' && ev instanceof MouseEvent) {
+      o.view = ev.view; o.detail = ev.detail;
+      o.screenX = ev.screenX; o.screenY = ev.screenY;
+      o.clientX = ev.clientX; o.clientY = ev.clientY;
+      o.ctrlKey = ev.ctrlKey; o.shiftKey = ev.shiftKey; o.altKey = ev.altKey; o.metaKey = ev.metaKey;
+      o.button = ev.button; o.buttons = ev.buttons; o.relatedTarget = ev.relatedTarget;
+      return new MouseEvent(ev.type, o);
+    }
+    return new Event(ev.type, o);
+  }
   var origDispatch = EventTarget.prototype.dispatchEvent;
   EventTarget.prototype.dispatchEvent = function (ev) {
     if (ev && ev.type === 'click' && this instanceof HTMLAnchorElement && isLocalDownload(this)) {
-      // run the real dispatch (capture/target/bubble) so any listener the site itself attached to
-      // this anchor still fires normally - only the browser's own default navigation is suppressed,
-      // not the event's listeners. Previously this returned early and skipped origDispatch entirely.
-      try { ev.preventDefault(); } catch (e) {}
-      var r = origDispatch.apply(this, arguments);
-      saveUrl(this.href, this.download);
-      return r;
+      // 网站自己挂在这个 anchor 上的监听器仍须执行，所以事件确实要派发。
+      // 但浏览器的默认动作（导航到 blob:，最终会走到 onDownload 再保存一次文件）不能执行：在派发
+      // **之前**取消事件——在一个可取消的副本上取消，因为 FileSaver 的 `new MouseEvent('click')`
+      // 不可取消，preventDefault() 会不起作用。
+      // 只保存一次：anchor 在文档中时，由下面捕获阶段的监听器保存（并标记本次派发）；脱离文档的
+      // anchor（FileSaver 的常见情况）永远到不了那里，所以在这里保存。
+      var e2 = ev;
+      if (!ev.cancelable) {
+        try { e2 = cancelableCopy(ev); } catch (x) { e2 = ev; }
+      }
+      var canCancel = !!e2.cancelable;
+      if (canCancel) { try { e2.preventDefault(); } catch (x) { canCancel = false; } }
+      var token = { saved: false };
+      dispatchSaves.push(token);
+      var res;
+      try { res = origDispatch.call(this, e2); } finally { dispatchSaves.pop(); }
+      // 副本构造失败（无法取消默认动作）时不再额外保存：默认动作会触发 onDownload 保存一次
+      if (canCancel && !token.saved) { token.saved = true; saveUrl(this.href, this.download); }
+      return res;
     }
     return origDispatch.apply(this, arguments);
   };
   document.addEventListener('click', function (ev) {
     var a = ev.target && ev.target.closest ? ev.target.closest('a') : null;
-    if (isLocalDownload(a)) { ev.preventDefault(); saveUrl(a.href, a.download); }
+    if (!isLocalDownload(a)) return;
+    ev.preventDefault();
+    var token = dispatchSaves[dispatchSaves.length - 1];
+    if (token) {
+      if (token.saved) return;   // 这个事件本次派发已经保存过
+      token.saved = true;
+    }
+    saveUrl(a.href, a.download);
   }, true);
 
-  // ------------------------------------------------------------------ Android back key (overlays first)
+  // ------------------------------------------------------------------ Android 返回键（优先关闭浮层）
   var backStack = [];
   function pushBack(fn) {
     backStack.push(fn);
@@ -213,7 +267,7 @@
     return true;
   }
 
-  // ------------------------------------------------------------------ language (same rule as the site's i18n)
+  // ------------------------------------------------------------------ 语言（与网站 i18n 规则相同）
   function lang() {
     var l = null;
     try { l = localStorage.getItem('lang'); } catch (e) { }
@@ -221,7 +275,7 @@
     return /^zh/i.test(l) ? 'zh-CN' : 'en';
   }
 
-  // ------------------------------------------------------------------ public API
+  // ------------------------------------------------------------------ 公开 API
   window.BeeApp = {
     lang: lang,
     zh: function () { return lang() === 'zh-CN'; },

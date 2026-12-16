@@ -10,16 +10,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Finds the files a page / script / stylesheet of the website refers to (pure Java, unit-tested in
- * app/src/test). Same rules as candidates() in tools/mirror.py - keep both in step.
+ * 找出网站的页面 / 脚本 / 样式表引用了哪些文件（纯 Java，单元测试在 app/src/test）。
+ * 规则与 tools/mirror.py 里的 candidates() 相同——两边要保持同步。
  *
- * Every reference is either STRONG or WEAK:
- *  - strong: the browser will really load it - src/href attributes, CSS url(), import / from / import(),
- *    and any string written as an explicit path ("./x.js", "../x.css", "/ble/x.js", "https://...").
- *    Strings inside a Vite __vite__mapDeps list ("assets/x.js", relative to the base) are strong too.
- *  - weak: a bare file-name-looking string somewhere in minified code ("worker.js", "a/b.css"). It may
- *    be a real file or just text, so it is downloaded if it exists, and its absence is NOT an error.
- * Only a missing STRONG script/style makes a downloaded copy unusable (see {@link #critical}).
+ * 每个引用要么是强引用（STRONG），要么是弱引用（WEAK）：
+ *  - 强引用：浏览器确实会加载它——src/href 属性、CSS url()、import / from / import()，
+ *    以及任何写成显式路径的字符串（"./x.js"、"../x.css"、"/ble/x.js"、"https://..."）。
+ *    Vite __vite__mapDeps 列表里的字符串（"assets/x.js"，相对于 base）也是强引用。
+ *  - 弱引用：压缩代码里某处看起来像文件名的裸字符串（"worker.js"、"a/b.css"）。它可能是真实文件，
+ *    也可能只是文本，所以存在就下载，不存在也不算错误。
+ * 只有缺少强引用的脚本/样式才会让下载的副本不可用（见 {@link #critical}）。
  */
 final class SiteRefs {
     static final String ORIGIN = "https://beeesim.com";
@@ -32,13 +32,13 @@ final class SiteRefs {
     private static final Pattern P_STR = Pattern.compile("[\"'`]((?:https?:)?(?://[A-Za-z0-9.\\-]+)?(?:\\.{0,2}/)?[A-Za-z0-9_@\\-./%]+\\." + ASSET_EXT + ")(?:\\?[^\"'`]*)?[\"'`]");
     private static final Pattern P_MAPDEPS = Pattern.compile("__vite__mapDeps");
 
-    /** references found in one file */
+    /** 在一个文件里找到的引用 */
     static final class Refs {
-        /** same-origin path -> strong? */
+        /** 同源路径 -> 是否强引用 */
         final Map<String, Boolean> paths = new LinkedHashMap<>();
-        /** third-party absolute URLs (mirrored under site/ext/host/) */
+        /** 第三方绝对 URL（镜像到 site/ext/host/ 下） */
         final Set<String> external = new LinkedHashSet<>();
-        /** the two spellings of an ambiguous relative reference, both directions */
+        /** 有歧义的相对引用的两种写法，双向记录 */
         final Map<String, String> alt = new HashMap<>();
 
         void add(String path, boolean strong) {
@@ -55,7 +55,7 @@ final class SiteRefs {
     }
 
     static Refs parse(String text, String curPath) {
-        Map<String, Boolean> raw = new LinkedHashMap<>();   // candidate -> strong
+        Map<String, Boolean> raw = new LinkedHashMap<>();   // 候选 -> 是否强引用
         for (Pattern p : new Pattern[]{P_ATTR, P_URL, P_IMPORT}) {
             Matcher m = p.matcher(text);
             while (m.find()) raw.put(m.group(1).trim(), true);
@@ -77,17 +77,16 @@ final class SiteRefs {
                     || u.startsWith("javascript:") || u.startsWith("mailto:") || u.startsWith("#")) continue;
             try {
                 if (u.startsWith("//")) u = "https:" + u;
-                if (u.matches("(?i)https?://.*")) {   // not just startsWith("http"): "http-utils.js" is relative
+                if (u.matches("(?i)https?://.*")) {   // 不能只看 startsWith("http")："http-utils.js" 是相对路径
                     URI x = URI.create(u);
                     String h = x.getHost() == null ? "" : x.getHost().toLowerCase(java.util.Locale.ROOT);
                     if (h.equals("beeesim.com") || h.equals("www.beeesim.com")) r.add(x.getPath(), strong);
                     else if (!h.isEmpty()) r.external.add(u);
                     continue;
                 }
-                // same-origin path forms below: the query string AND the fragment are never part of
-                // the file name. URI.getPath() drops both for byDir, but the root-relative form and
-                // byBase are raw string joins - "/ble/x.js?v=1" or url(/ble/i.svg#id) would otherwise be
-                // saved under a name LocalAssetServer's path-only lookup can never find offline.
+                // 下面是同源路径的几种形式：查询串和片段（fragment）都不属于文件名。byDir 经
+                // URI.getPath() 会去掉两者，但根相对形式和 byBase 是直接拼字符串——否则 "/ble/x.js?v=1"
+                // 或 url(/ble/i.svg#id) 会以 LocalAssetServer 只按路径查找时离线永远找不到的名字保存。
                 u = stripQueryAndFragment(u);
                 if (u.isEmpty()) continue;
                 if (u.startsWith("/")) {
@@ -106,7 +105,7 @@ final class SiteRefs {
         return r;
     }
 
-    /** "x.js?v=1#a" -> "x.js" (cut at the first '?' or '#') */
+    /** "x.js?v=1#a" -> "x.js"（在第一个 '?' 或 '#' 处截断） */
     static String stripQueryAndFragment(String u) {
         int q = u.indexOf('?'), h = u.indexOf('#');
         int cut = q < 0 ? h : (h < 0 ? q : Math.min(q, h));
@@ -114,15 +113,15 @@ final class SiteRefs {
     }
 
     /**
-     * The first failed download that makes the copy unusable, or null: a STRONG reference to a
-     * /ble/assets/ script or style whose alternative spelling was not downloaded either.
+     * 第一个导致副本不可用的下载失败项，没有则为 null：即对 /ble/assets/ 下脚本或样式的强引用，
+     * 且其另一种写法也没有下载到。
      */
     static String critical(Iterable<String> failed, Set<String> strong, Map<String, String> alt, Set<String> ok) {
         for (String f : failed) {
             if (!f.startsWith("/ble/assets/") || !(f.endsWith(".js") || f.endsWith(".css"))) continue;
-            if (!strong.contains(f)) continue;                       // only seen as a bare string
+            if (!strong.contains(f)) continue;                       // 只以裸字符串出现过
             String other = alt.get(f);
-            if (other != null && ok.contains(other)) continue;       // the other spelling was found
+            if (other != null && ok.contains(other)) continue;       // 另一种写法已找到
             return f;
         }
         return null;

@@ -7,6 +7,7 @@ import android.content.res.Configuration;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -16,14 +17,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Plugins are injected into the mirrored page at runtime; the website files are never modified.
+ * 插件在运行时注入镜像页面；网站文件从不修改。
  *
- * Sources (later overrides earlier when the id is the same):
- *   1. assets/plugins/&lt;id&gt;/plugin.json              built-in, shared by all versions
- *   2. &lt;version&gt;/plugins/&lt;id&gt;/plugin.json             shipped with / only for one source version
+ * 来源（id 相同时后者覆盖前者）：
+ *   1. assets/plugins/&lt;id&gt;/plugin.json              内置，所有版本共用
+ *   2. &lt;version&gt;/plugins/&lt;id&gt;/plugin.json             随某个源版本附带 / 仅用于该源版本
  *
- * Enabled state and settings are stored PER SOURCE VERSION ("&lt;versionId&gt;|&lt;pluginId&gt;|..."),
- * so switching versions also switches the whole plugin configuration.
+ * 启用状态和设置按源版本分别存储（"&lt;versionId&gt;|&lt;pluginId&gt;|..."），
+ * 因此切换版本也会切换整套插件配置。
  */
 final class PluginManager {
     static final class Plugin {
@@ -33,11 +34,11 @@ final class PluginManager {
         JSONObject manifest;
         JSONArray settingsSchema;
         final List<String> js = new ArrayList<>(), css = new ArrayList<>();
-        String assetBase;     // builtin
-        String versionBase;   // version-local, relative to version root
+        String assetBase;     // 内置
+        String versionBase;   // 版本自带，相对于版本根目录
     }
 
-    @android.annotation.SuppressLint("StaticFieldLeak")   // holds the APPLICATION context only (see get())
+    @android.annotation.SuppressLint("StaticFieldLeak")   // 只持有 APPLICATION context（见 get()）
     private static PluginManager inst;
     private final VersionManager vm;
     private final Context ctx;
@@ -57,7 +58,7 @@ final class PluginManager {
     private Plugin parse(JSONObject m, VersionManager.Version v, String dirName) {
         Plugin p = new Plugin();
         p.manifest = m;
-        // the id must match the directory: files are served from /__plugins__/<id>/ = <dir>/
+        // id 必须与目录名一致：文件从 /__plugins__/<id>/ = <dir>/ 提供
         p.id = dirName;
         if (!m.optString("id", dirName).equals(dirName))
             android.util.Log.w("BeePlugins", "plugin.json id '" + m.optString("id") + "' != directory '" + dirName + "', using the directory");
@@ -72,15 +73,15 @@ final class PluginManager {
         p.settingsSchema = m.optJSONArray("settings");
         if (p.settingsSchema == null) p.settingsSchema = new JSONArray();
         JSONArray js = m.optJSONArray("js"), css = m.optJSONArray("css");
-        // a JSON null entry must be skipped, not turned into the literal path "null" (optString()
-        // stringifies JSONObject.NULL that way) - that would inject a 404'ing src="null"/href="null"
+        // JSON null 条目必须跳过，而不是变成字面路径 "null"（optString()
+        // 会把 JSONObject.NULL 这样转成字符串）——那会注入一个 404 的 src="null"/href="null"
         if (js != null) for (int i = 0; i < js.length(); i++) if (!js.isNull(i)) p.js.add(js.optString(i));
         if (css != null) for (int i = 0; i < css.length(); i++) if (!css.isNull(i)) p.css.add(css.optString(i));
         p.compatible = isCompatible(m.optJSONObject("compat"), v);
         return p;
     }
 
-    /** compat: {"minWeb":"2.0.0","maxWeb":"2.9.9","versions":["2.3.6-DrmplIO0"]} – all optional */
+    /** compat：{"minWeb":"2.0.0","maxWeb":"2.9.9","versions":["2.3.6-DrmplIO0"]}——均为可选 */
     static boolean isCompatible(JSONObject c, VersionManager.Version v) {
         if (c == null || v == null) return true;
         String min = c.optString("minWeb", ""), max = c.optString("maxWeb", "");
@@ -97,7 +98,7 @@ final class PluginManager {
         return true;
     }
 
-    // built-in manifests are part of the APK: parsed once ([base, manifest] pairs)
+    // 内置清单是 APK 的一部分：只解析一次（[base, manifest] 对）
     private List<Object[]> builtinManifests;
 
     private synchronized List<Object[]> builtinManifests() {
@@ -114,6 +115,37 @@ final class PluginManager {
         return builtinManifests;
     }
 
+    // 版本自带插件清单：按版本 id 缓存，目录时间戳/条目数变化时才重新读盘解析
+    private final java.util.Map<String, Object[]> versionManifests = new java.util.HashMap<>();
+
+    private synchronized List<Object[]> versionManifests(VersionManager.Version v) {
+        if (v == null) return new ArrayList<>();
+        String stamp;
+        if (v.dir == null) {
+            stamp = "bundled";   // 内置版本不可变
+        } else {
+            File pdir = new File(v.dir, "plugins");
+            File[] kids = pdir.listFiles();
+            stamp = pdir.isDirectory() ? (pdir.lastModified() + "|" + (kids == null ? 0 : kids.length)) : "-";
+        }
+        Object[] c = versionManifests.get(v.id);
+        if (c != null && stamp.equals(c[0])) {
+            @SuppressWarnings("unchecked")
+            List<Object[]> hit = (List<Object[]>) c[1];
+            return hit;
+        }
+        List<Object[]> l = new ArrayList<>();
+        for (String id : vm.children(v, "plugins")) {
+            String base = "plugins/" + id;
+            if (!vm.exists(v, base + "/plugin.json")) continue;
+            try {
+                l.add(new Object[]{base, new JSONObject(VersionManager.readString(vm.open(v, base + "/plugin.json")))});
+            } catch (Exception e) { android.util.Log.w("BeePlugins", "bad manifest " + v.id + "/" + base + "/plugin.json: " + e); }
+        }
+        versionManifests.put(v.id, new Object[]{stamp, l});
+        return l;
+    }
+
     List<Plugin> list(VersionManager.Version v) {
         Map<String, Plugin> map = new LinkedHashMap<>();
         for (Object[] bm : builtinManifests()) {
@@ -123,17 +155,12 @@ final class PluginManager {
             p.origin = "builtin";
             map.put(p.id, p);
         }
-        if (v != null) {
-            for (String id : vm.children(v, "plugins")) {
-                String base = "plugins/" + id;
-                if (!vm.exists(v, base + "/plugin.json")) continue;
-                try {
-                    Plugin p = parse(new JSONObject(VersionManager.readString(vm.open(v, base + "/plugin.json"))), v, id);
-                    p.versionBase = base;
-                    p.origin = "version";
-                    map.put(p.id, p);
-                } catch (Exception e) { android.util.Log.w("BeePlugins", "bad manifest " + v.id + "/" + base + "/plugin.json: " + e); }
-            }
+        for (Object[] bm : versionManifests(v)) {
+            String base = (String) bm[0];
+            Plugin p = parse((JSONObject) bm[1], v, base.substring(base.lastIndexOf('/') + 1));
+            p.versionBase = base;
+            p.origin = "version";
+            map.put(p.id, p);
         }
         List<Plugin> out = new ArrayList<>(map.values());
         out.sort((a, b) -> a.order != b.order ? Integer.compare(a.order, b.order) : a.id.compareTo(b.id));
@@ -154,14 +181,15 @@ final class PluginManager {
         return sp.getBoolean(key(v.id, p.id, "enabled"), p.defaultEnabled);
     }
 
-    void setEnabled(String vid, String pid, boolean on) {
-        sp.edit().putBoolean(key(vid, pid, "enabled"), on).apply();
-        markDirty();
+    boolean setEnabled(String vid, String pid, boolean on) {
+        boolean ok = sp.edit().putBoolean(key(vid, pid, "enabled"), on).commit();
+        if (ok) markDirty();
+        return ok;
     }
 
     JSONObject settings(VersionManager.Version v, Plugin p) {
         JSONObject out = new JSONObject();
-        if (v == null) return out;   // same guard as isEnabled()/theme(): no version -> defaults only, never NPE
+        if (v == null) return out;   // 与 isEnabled()/theme() 相同的防护：没有版本 -> 只返回默认值，绝不 NPE
         try {
             for (int i = 0; i < p.settingsSchema.length(); i++) {
                 JSONObject s = p.settingsSchema.optJSONObject(i);
@@ -177,18 +205,26 @@ final class PluginManager {
         return out;
     }
 
-    /** synchronized: the page (JavaBridge thread) and the settings screen may write the same plugin */
-    synchronized void setSetting(String vid, String pid, String k, Object value, boolean dirty) {
+    /**
+     * synchronized：页面（JavaBridge 线程）和设置页可能写同一个插件。
+     * 用 commit() 同步落盘并返回是否成功：调用方（尤其是 es9-direct 把宽松 TLS 恢复为 strict）
+     * 需要知道设置真的写进去了，而不是只改在内存里。
+     */
+    synchronized boolean setSetting(String vid, String pid, String k, Object value, boolean dirty) {
         try {
             String stored = sp.getString(key(vid, pid, "settings"), null);
             JSONObject o = stored == null ? new JSONObject() : new JSONObject(stored);
             o.put(k, value == null ? JSONObject.NULL : value);
-            sp.edit().putString(key(vid, pid, "settings"), o.toString()).apply();
+            if (!sp.edit().putString(key(vid, pid, "settings"), o.toString()).commit()) return false;
             if (dirty) markDirty();
-        } catch (Exception ignored) { }
+            return true;
+        } catch (Exception e) {
+            android.util.Log.w("BeePlugins", "could not save setting " + vid + "|" + pid + "|" + k + ": " + e);
+            return false;
+        }
     }
 
-    /** a freshly downloaded version starts with a copy of the current version's configuration */
+    /** 新下载的版本以当前版本配置的副本作为初始配置 */
     void inheritState(String fromVid, String toVid) {
         if (fromVid == null || toVid == null || fromVid.equals(toVid)) return;
         SharedPreferences.Editor e = sp.edit();
@@ -241,7 +277,7 @@ final class PluginManager {
         return o;
     }
 
-    /** effective UI theme: "oled" | "dark" | "light" – driven by the dark-mode plugin of the active version */
+    /** 实际生效的 UI 主题："oled" | "dark" | "light"——由当前版本的 dark-mode 插件决定 */
     String theme() { return theme(vm.active()); }
 
     String theme(VersionManager.Version v) {

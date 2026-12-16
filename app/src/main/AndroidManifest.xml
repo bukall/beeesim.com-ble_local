@@ -54,13 +54,13 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
-        <!-- exported only in debug builds (adb tests use am start -n), see app/build.gradle; launcher
-             shortcuts start it as this app and do not need it. The only input (extra "page") is whitelisted.
-             excludeFromRecents: the shortcut's own task does not show up as a second app in Recents.
-             taskAffinity="": launcher shortcuts always start this activity with NEW_TASK|CLEAR_TASK.
-             Its own (empty) affinity makes CLEAR_TASK clear only the shortcut's task, so a running
-             MainActivity (and its Bluetooth connection) survives. Opened from the app it still joins
-             the app's task (no NEW_TASK flag). -->
+        <!-- 仅在 debug 构建中 exported（adb 测试使用 am start -n），见 app/build.gradle；桌面
+             快捷方式以本应用身份启动它，不需要 exported。唯一的输入（extra "page"）经过白名单校验。
+             excludeFromRecents：快捷方式自己的任务不会在最近任务里显示成第二个应用。
+             taskAffinity=""：桌面快捷方式总是以 NEW_TASK|CLEAR_TASK 启动此 activity。
+             它自己的（空）affinity 让 CLEAR_TASK 只清除快捷方式的任务，因此正在运行的
+             MainActivity（及其蓝牙连接）得以保留。从应用内打开时它仍加入
+             应用的任务（没有 NEW_TASK 标志）。 -->
         <activity
             android:name=".SettingsActivity"
             android:exported="${settingsExported}"

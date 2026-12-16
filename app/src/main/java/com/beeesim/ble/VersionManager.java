@@ -19,11 +19,11 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Website "source versions". Each version is a complete, untouched mirror of
- * https://beeesim.com/ble/ :
+ * 网站“源码版本”。每个版本都是 https://beeesim.com/ble/ 的一份完整、
+ * 未经改动的镜像：
  *   bundled    -> assets/versions/&lt;id&gt;/{version.json, site/..., plugins/...}
  *   downloaded -> files/versions/&lt;id&gt;/{version.json, site/..., plugins/...}
- * The id is "&lt;webVersion&gt;-&lt;entry chunk hash&gt;", e.g. 2.3.6-DrmplIO0.
+ * id 为 "&lt;webVersion&gt;-&lt;入口 chunk hash&gt;"，例如 2.3.6-DrmplIO0。
  */
 final class VersionManager {
     static final class Version {
@@ -31,8 +31,8 @@ final class VersionManager {
         long syncedAt, bytes;
         int files;
         boolean bundled;
-        File dir;            // downloaded only
-        String assetBase;    // bundled only, e.g. versions/2.3.6-x
+        File dir;            // 仅已下载版本
+        String assetBase;    // 仅内置版本，例如 versions/2.3.6-x
 
         JSONObject toJson() {
             JSONObject o = new JSONObject();
@@ -50,7 +50,7 @@ final class VersionManager {
         }
     }
 
-    @android.annotation.SuppressLint("StaticFieldLeak")   // holds the APPLICATION context only (see get())
+    @android.annotation.SuppressLint("StaticFieldLeak")   // 只持有 APPLICATION context（见 get()）
     private static VersionManager inst;
     private final Context ctx;
     private final AssetManager am;
@@ -94,7 +94,7 @@ final class VersionManager {
         return out;
     }
 
-    /** files/versions/<id>: downloaded website copies. See App.dataDir() for where this lives. */
+    /** files/versions/<id>：已下载的网站副本。实际所在位置见 App.dataDir()。 */
     File versionsDir() {
         File d = new File(App.dataDir(ctx), "versions");
         //noinspection ResultOfMethodCallIgnored
@@ -124,8 +124,8 @@ final class VersionManager {
         return v;
     }
 
-    // Bundled versions never change at runtime: read once. Downloaded ones are re-read only when their
-    // directory / version.json changed (also picks up versions pushed by the test suite).
+    // 内置版本运行时永不变化：只读一次。已下载版本仅在其目录 / version.json
+    // 变化时才重新读取（也能识别测试套件推送进来的版本）。
     private List<Version> bundledCache;
     private final java.util.Map<String, Object[]> downloadedCache = new java.util.HashMap<>();
 
@@ -154,7 +154,7 @@ final class VersionManager {
             }
         }
         downloadedCache.keySet().retainAll(present);
-        // newest first
+        // 最新的排在前面
         out.sort((a, b) -> {
             int c = compareVersion(b.webVersion, a.webVersion);
             return c != 0 ? c : Long.compare(b.syncedAt, a.syncedAt);
@@ -180,7 +180,7 @@ final class VersionManager {
     private List<Version> listBundled() {
         List<Version> out = new ArrayList<>();
         for (String id : assetChildren("versions")) {
-            if (id.startsWith(".")) continue;   // same rule as downloaded versions (.tmp-* leftovers)
+            if (id.startsWith(".")) continue;   // 与已下载版本同一规则（跳过 .tmp-* 残留）
             String base = "versions/" + id;
             if (!assetExists(base + "/site/ble/index.html")) continue;
             try {
@@ -206,29 +206,29 @@ final class VersionManager {
         List<Version> all = list();
         String id = prefs.getString("active_version", null);
         for (Version v : all) if (v.id.equals(id)) return v;
-        // default: newest bundled version
+        // 默认：最新的内置版本
         for (Version v : all) if (v.bundled) return v;
         return all.isEmpty() ? null : all.get(0);
     }
 
     /**
-     * After an APK update with a NEWER bundled website version: if the user had pinned an older
-     * version, switch to the new one (plugin config is inherited) and tell them how to go back.
-     * Returns the message to show, or null. First install only records the bundled versions.
+     * APK 更新带来更新的内置网站版本后：如果用户固定了某个旧版本，
+     * 就切换到新版本（继承插件配置），并告诉用户如何切回。
+     * 返回要显示的提示，或 null。首次安装时只记录内置版本。
      */
     String adoptNewBundled() {
         Set<String> seen = prefs.getStringSet("bundled_seen", null);
         List<Version> all = list();
         Set<String> now = new HashSet<>();
         Version newest = null;
-        for (Version v : all) if (v.bundled) { now.add(v.id); if (newest == null) newest = v; }   // list() is newest first
+        for (Version v : all) if (v.bundled) { now.add(v.id); if (newest == null) newest = v; }   // list() 最新的排在前面
         prefs.edit().putStringSet("bundled_seen", now).apply();
         carryOverConfig();
         Version cur = active();
         boolean pinned = prefs.getString("active_version", null) != null;
         if (seen == null || newest == null || seen.contains(newest.id)) return null;
         if (cur == null || cur.id.equals(newest.id) || compareVersion(newest.webVersion, cur.webVersion) <= 0) return null;
-        if (!pinned) return null;   // not pinned: already the newest
+        if (!pinned) return null;   // 未固定：本来就是最新版本
         PluginManager.get(ctx).inheritState(cur.id, newest.id);
         prefs.edit().putString("active_version", newest.id).apply();
         return I18n.t("已切换到 App 自带的新版网页 v" + newest.webVersion + "（原版本 v" + cur.webVersion + " 仍保留，可在设置 → 源码版本中切回）",
@@ -236,16 +236,16 @@ final class VersionManager {
     }
 
     /**
-     * The version that runs can change WITHOUT the user choosing it:
-     *  - not pinned (the usual case): active() follows the newest bundled version, so an APK update
-     *    silently runs a NEW version id;
-     *  - pinned to a version that no longer exists (removed from a newer APK): active() falls back.
-     * Plugin config is stored per version id, so the new id would start empty - every plugin at its
-     * default, the eSIM direct plugin quietly OFF. Carry the config over from the version that ran
-     * before (inheritState only fills keys the new version does not have yet; a manual switch goes
-     * through setActive and keeps each version's own config).
-     * Idempotent and cheap; called from Application.onCreate (any entry point, also a shortcut straight
-     * into Settings) and again by adoptNewBundled.
+     * 实际运行的版本可能在用户没有选择的情况下发生变化：
+     *  - 未固定（通常情况）：active() 跟随最新的内置版本，因此 APK 更新后
+     *    会悄悄运行一个新的版本 id；
+     *  - 固定的版本已不存在（被更新的 APK 移除）：active() 回退。
+     * 插件配置按版本 id 存储，所以新 id 会从空配置开始——每个插件都是
+     * 默认值，eSIM 直连插件悄悄变成关闭。因此把之前运行的版本的配置带过来
+     * （inheritState 只填新版本尚没有的键；手动切换走 setActive，
+     * 各版本保留自己的配置）。
+     * 幂等且开销小；由 Application.onCreate 调用（任何入口，包括直接进入设置的快捷方式），
+     * adoptNewBundled 也会再调用一次。
      */
     synchronized void carryOverConfig() {
         Version cur = active();
@@ -254,7 +254,7 @@ final class VersionManager {
         String last = prefs.getString("last_active", null);
         SharedPreferences.Editor e = prefs.edit();
         if (pinnedId != null && get(pinnedId) == null) {
-            // the pinned version is gone: follow the newest again, with the pinned version's config
+            // 固定的版本已不存在：重新跟随最新版本，并沿用固定版本的配置
             if (last == null) last = pinnedId;
             e.remove("active_version");
             android.util.Log.i("BeeVersions", "pinned version " + pinnedId + " no longer exists, following " + cur.id);
@@ -268,11 +268,11 @@ final class VersionManager {
     }
 
     void setActive(String id) {
-        // an explicit choice: this version keeps its own config (no carry-over on the next start)
+        // 明确的选择：该版本保留自己的配置（下次启动时不做配置继承）
         prefs.edit().putString("last_active", id).putString("active_version", id).putBoolean("dirty", true).apply();
     }
 
-    /** version the main page is serving right now (set by LocalAssetServer.reload) */
+    /** 主页面此刻正在提供的版本（由 LocalAssetServer.reload 设置） */
     volatile String inUse;
 
     boolean delete(String id) {
@@ -280,14 +280,13 @@ final class VersionManager {
         if (v == null || v.bundled) return false;
         Version a = active();
         if (a != null && a.id.equals(id)) return false;
-        // switched away in Settings but the main page still runs it until it reloads
+        // 已在设置里切走，但主页面在重新加载前仍在运行它
         if (id.equals(inUse)) return false;
         boolean ok = deleteRecursive(v.dir);
-        // list()/readDownloaded() only ever surfaces a downloaded version while its index.html still
-        // exists; a partial delete that happens to leave index.html behind (some unrelated locked
-        // file elsewhere under v.dir failed to delete) would otherwise still show the version to the
-        // user with its plugin config already wiped. Only drop the config once the version is really
-        // gone from the user's point of view, not merely because SOME delete attempt failed.
+        // list()/readDownloaded() 只在 index.html 仍存在时才列出已下载版本；
+        // 如果部分删除恰好留下了 index.html（v.dir 下别处某个无关的被锁定文件
+        // 没删掉），用户仍会看到这个版本，而它的插件配置却已被清空。
+        // 所以只有当版本在用户看来确实已消失时才丢弃配置，而不是仅仅因为某次删除尝试失败。
         if (!new File(v.dir, "site/ble/index.html").isFile()) {
             PluginManager.get(ctx).dropVersionState(id);
         }
@@ -295,7 +294,7 @@ final class VersionManager {
         return ok;
     }
 
-    /** true when f no longer exists afterwards */
+    /** 之后 f 已不存在时返回 true */
     static boolean deleteRecursive(File f) {
         if (f == null || !f.exists()) return true;
         File[] c = f.listFiles();
@@ -305,7 +304,7 @@ final class VersionManager {
         return !f.exists();
     }
 
-    /** rel is relative to the version root, e.g. "site/ble/index.html" or "plugins/x/main.js" */
+    /** rel 相对于版本根目录，例如 "site/ble/index.html" 或 "plugins/x/main.js" */
     boolean exists(Version v, String rel) {
         if (v == null || rel.contains("..")) return false;
         if (v.bundled) return assetExists(v.assetBase + "/" + rel);
@@ -335,7 +334,7 @@ final class VersionManager {
         return 0;
     }
 
-    /** leading digits of a version segment ("6" of "6-beta1", not "6"+"1" concatenated) */
+    /** 版本号某一段开头的数字（"6-beta1" 取 "6"，而不是把 "6"+"1" 拼起来） */
     private static int parseInt(String s) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("^\\d+").matcher(s);
         if (!m.find()) return 0;

@@ -1,4 +1,4 @@
-/* BeeSIM offline – App settings page. Talks to native via window.BeeShell (ShellBridge.java). */
+/* BeeSIM 离线版 – App 设置页。通过 window.BeeShell（ShellBridge.java）与原生通信。 */
 (function () {
   'use strict';
   var B = window.BeeShell;
@@ -32,7 +32,7 @@
   function load() {
     st = J(B.state()) || {};
     applyTheme(st.theme);
-    // a sync started earlier (this page may have been closed and reopened meanwhile) keeps showing progress
+    // 之前开始的同步（期间本页可能已关闭又重新打开）继续显示进度
     if (!st.syncing) syncState = null;
     else if (st.syncProgress && st.syncProgress.files) syncState = '已下载 ' + st.syncProgress.files + ' 个文件 · ' + st.syncProgress.path;
     else if (!syncState) syncState = '正在同步…';
@@ -43,7 +43,7 @@
   function fmtDate(ms) { if (!ms) return '-'; var d = new Date(ms), p = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
   function active() { return (st.versions || []).filter(function (v) { return v.active; })[0] || {}; }
   function toast(m) { var t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2000); }
-  // one dialog at a time; a new one first answers the open one with "cancel" (no dangling promise)
+  // 同一时间只有一个对话框；新对话框先以“取消”应答已打开的那个（不留悬空的 promise）
   function confirmBox(o) {
     if (modalClose) modalClose();
     return new Promise(function (res) {
@@ -58,9 +58,8 @@
   }
   var modalClose = null;
   function row(o) {
-    // title/sub/value escaped here once and for all: every call site used to have to remember to
-    // esc() its own dynamic data (most did, a few single-origin static-string calls did not need
-    // to) - a single future call site with user/device data and no esc() would be an XSS otherwise.
+    // title/sub/value 在这里统一转义：以前每个调用处都得记得对自己的动态数据调用 esc()（大多数做了，
+    // 少数只传固定静态字符串的调用不需要）——否则将来只要有一个调用处传入用户/设备数据却没 esc()，就是 XSS。
     return '<div class="row' + (o.tap ? ' tap' : '') + (o.cls ? ' ' + o.cls : '') + (o.icon ? '' : ' noicon') + '"' + (o.tap ? ' data-go="' + esc(o.tap) + '"' : '') + (o.act ? ' data-act="' + esc(o.act) + '"' : '') + '>' +
       (o.icon ? '<div class="ic ' + (o.color || 'b') + '">' + o.icon + '</div>' : '') +
       '<div class="rt"><b>' + esc(o.title) + '</b>' + (o.sub ? '<small>' + esc(o.sub) + '</small>' : '') + '</div>' +
@@ -74,7 +73,7 @@
     $('.bar').classList.toggle('has-r', !!right);
   }
 
-  // ------------------------------------------------------------------ pages
+  // ------------------------------------------------------------------ 页面
   function darkPlugin(vid) { return (J(B.plugins(vid || active().id)) || []).filter(function (p) { return p.id === 'dark-mode'; })[0]; }
 
   function pageHome() {
@@ -251,7 +250,7 @@
     }
   }
 
-  /** log text -> HTML; EVERY part is escaped (a raw line may start with anything, see B-R1) */
+  /** 日志文本 -> HTML；每一部分都会转义（原始行可能以任何内容开头，见 B-R1） */
   function logHtml(txt) {
     return txt.split('\n').map(function (l) {
       if (!l) return '';
@@ -262,8 +261,10 @@
   }
 
   var logTimer = null;
-  var logTab = 'ble';   // 'ble' = in-memory Bluetooth log, 'esim' = saved eSIM direct-download log
+  var logTab = 'ble';   // 'ble' = 内存中的蓝牙日志，'esim' = 已保存的 eSIM 直连下载日志
   function pageLog() {
+    // 切换 tab 会重建整个页面：先清掉旧的自动刷新定时器，否则它仍持有已脱离文档的节点并继续轮询原生桥
+    if (logTimer) { clearInterval(logTimer); logTimer = null; }
     setBar('蓝牙日志', '<button id="lauto">自动刷新</button>');
     view.innerHTML = '<div class="vtabs" id="ltabs"><button data-tab="ble" aria-pressed="' + (logTab === 'ble') + '">蓝牙（本次运行）</button>' +
       '<button data-tab="esim" aria-pressed="' + (logTab === 'esim') + '">eSIM 直连（已保存）</button></div>' +
@@ -272,7 +273,7 @@
     var pre = $('#log');
     function text() { return (logTab === 'esim' ? B.esimLog() : B.bleLog()) || ''; }
     var lastSize = -2;
-    function tick() {   // auto refresh: the saved eSIM log is only re-read when its size changed
+    function tick() {   // 自动刷新：已保存的 eSIM 日志只在大小变化时重新读取
       if (logTab === 'esim') { var n = B.esimLogSize(); if (n === lastSize) return; lastSize = n; }
       render();
     }
@@ -307,13 +308,12 @@
     };
   }
 
-  // ------------------------------------------------------------------ actions
+  // ------------------------------------------------------------------ 操作
   function startSync() {
     if (st.syncing) return toast('同步正在进行中');
     syncState = '正在连接 beeesim.com …';
-    // B.sync() returning false means a sync was ALREADY running natively and this call did not
-    // start a new one (see ShellBridge.sync() javadoc) - st.syncing must not be set from this call
-    // in that case, or this page would believe it owns a sync that it never started.
+    // B.sync() 返回 false 表示原生端已经有同步在运行，本次调用没有启动新的同步（见 ShellBridge.sync()
+    // 的 javadoc）——这种情况下不能由本次调用设置 st.syncing，否则本页会以为自己拥有一个从未启动的同步。
     if (B.sync()) st.syncing = true;
     else toast('同步正在进行中');
     if (location.hash !== '#versions') go('versions'); else pageVersions();
@@ -330,7 +330,7 @@
         B.setPref(pref, on);
         if (pref === 'web_debug') toast(on ? '已允许网页调试' : '已关闭网页调试');
       };
-      // remote debugging exposes the login session to any connected computer: confirm first
+      // 远程调试会把登录会话暴露给任何连接的电脑：先确认
       if (pref === 'web_debug' && on) confirmBox({ title: '允许网页调试？', text: '开启后，连接 USB 的电脑可以通过 chrome://inspect 查看和控制网页，包括登录状态。仅在排查问题时开启，用完请关闭。', ok: '开启', danger: true }).then(function (ok) { if (ok) apply(); });
       else apply();
       return;
@@ -344,21 +344,21 @@
     if (act === 'clearData') confirmBox({ title: '清除网页数据', text: '会清除网页保存的登录状态、蓝牙设置和设备记录。eSIM 和设备本身不受影响。', ok: '清除', danger: true }).then(function (ok) { if (ok) B.clearData(); });
   });
 
-  // ------------------------------------------------------------------ router
-  // navigation depth inside the settings page: a deep link (#log from the launcher shortcut) has no
-  // in-page history, so the back key must close the screen instead of calling history.back()
+  // ------------------------------------------------------------------ 路由
+  // 设置页内的导航深度：深链接（桌面快捷方式打开的 #log）没有页内历史，
+  // 所以返回键必须关闭界面，而不是调用 history.back()
   var depth = 0;
   function go(h, replace) {
     if (replace) location.replace('#' + h);
-    else if (location.hash.replace(/^#/, '') !== h) { depth++; location.hash = h; }   // same hash: no history entry
+    else if (location.hash.replace(/^#/, '') !== h) { depth++; location.hash = h; }   // 相同 hash：不产生历史记录
     else render();
   }
   function render() {
     if (logTimer) { clearInterval(logTimer); logTimer = null; }
     view.onclick = null;
-    load();   // every page (also deep links like #log from the launcher shortcut) applies the theme
+    load();   // 每个页面（包括桌面快捷方式打开的 #log 这类深链接）都应用主题
     var h;
-    try { h = decodeURIComponent(location.hash.replace(/^#/, '')); } catch (e) { h = ''; }   // malformed %xx
+    try { h = decodeURIComponent(location.hash.replace(/^#/, '')); } catch (e) { h = ''; }   // 格式错误的 %xx
     var parts = h.split('/');
     $('#back').style.visibility = 'visible';
     window.scrollTo(0, 0);
@@ -374,8 +374,8 @@
   $('#back').onclick = function () { if (!shell.back()) B.close(); };
 
   window.shell = {
-    logHtml: logHtml,                   // used by the test suite (log injection, B-R1)
-    refresh: function () { load(); },   // theme follows the system ("跟随系统"): re-read and apply
+    logHtml: logHtml,                   // 供测试套件使用（日志注入，B-R1）
+    refresh: function () { load(); },   // 主题跟随系统（“跟随系统”）：重新读取并应用
     back: function () {
       if (modalClose) { modalClose(); return true; }
       if (depth > 0) { depth--; history.back(); return true; }
@@ -384,10 +384,10 @@
     onEvent: function (type, d) {
       if (type === 'sync') { syncState = '已下载 ' + d.files + ' 个文件 · ' + d.path; var s = $('#sync small'); if (s) s.textContent = syncState; }
       if (type === 'syncDone') {
-        // the same result can arrive twice (pending result read at start-up + the event): show it once
+        // 同一结果可能到达两次（启动时读取的挂起结果 + 事件）：只显示一次
         if (d.seq && d.seq === shownSyncSeq) return;
         shownSyncSeq = d.seq;
-        B.takeSyncResult();   // acknowledge: this page shows the result, it must not be shown again
+        B.takeSyncResult();   // 确认：本页已显示该结果，不能再次显示
         syncState = null;
         st.syncing = false;
         if (!d.ok) { confirmBox({ title: '同步失败', text: (d.message && d.message !== 'null') ? d.message : '网络错误，请稍后重试', ok: '好的' }); if (location.hash === '#versions') pageVersions(); return; }
@@ -402,7 +402,7 @@
   };
   var shownSyncSeq = 0;
   render();
-  // a sync that finished while no settings page was open: show its result now
+  // 在没有打开设置页时完成的同步：现在显示其结果
   var pendingSync = J(B.takeSyncResult());
   if (pendingSync) setTimeout(function () { shell.onEvent('syncDone', pendingSync); }, 0);
   setTimeout(function () { document.documentElement.classList.add('ready'); }, 300);

@@ -1,4 +1,4 @@
-/* dark-mode plugin – applies html[data-bee-theme] before the website renders (no flash) */
+/* dark-mode 插件——在网站渲染前应用 html[data-bee-theme]（不闪烁） */
 (function () {
   'use strict';
   var App = window.BeeApp;
@@ -40,7 +40,7 @@
     App.native.call('setSystemBars', [null, t === 'light' ? '#ffffff' : COLORS[t].bg]).catch(function () {});
   }
 
-  // status bar follows the (dark) header instead of the website's blue theme-color
+  // 状态栏跟随（深色）页头，而不是网站的蓝色 theme-color
   App.hook('themeColor', function (c) {
     var t = effective();
     return t === 'light' ? c : headerColor(t);
@@ -53,11 +53,11 @@
     effective: effective,
     apply: apply,
     set: function (mode) { return App.setSetting(ID, 'mode', mode); },
-    /** cycles OLED -> 浅色 -> OLED (or 深色 -> 浅色 -> 深色) */
+    /** 循环切换 OLED -> 浅色 -> OLED（或 深色 -> 浅色 -> 深色） */
     toggle: function () {
       var t = effective();
       var next = t === 'light' ? (s().last_dark || 'oled') : 'light';
-      // remember the dark variant locally (no extra native write / theme refresh), then ONE setting change
+      // 在本地记住深色变体（不额外做原生写入 / 主题刷新），然后只做一次设置变更
       if (t !== 'light') s().last_dark = t;
       var p = App.setSetting(ID, 'mode', next);
       if (t !== 'light') App.native.call('setPluginSetting', [ID, 'last_dark', t]).catch(function () {});

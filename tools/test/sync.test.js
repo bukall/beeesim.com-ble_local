@@ -1,11 +1,11 @@
-// "同步网页最新版" inside the app (needs internet). When the website did not change the app must
-// answer "已是最新" and keep only the bundled version; otherwise a new version appears.
+// 在应用内执行“同步网页最新版”（需要联网）。网站没有变化时，应用必须
+// 回答“已是最新”并只保留内置版本；否则会出现一个新版本。
 'use strict';
 const L = require('./lib');
 
 async function run(s) {
   s.check('phone is online', L.online());
-  L.clearLog();   // the crash check below must only see this run
+  L.clearLog();   // 下面的崩溃检查只能看到本次运行的日志
   L.startSettings('versions');
   await L.sleep(2000);
   const sp = await L.page('app.beesim.local');
@@ -22,12 +22,12 @@ async function run(s) {
   const after = JSON.parse(await sp.ev('BeeShell.state()')).versions.map(v => v.id);
   if (r && r.ok && !r.existed) {
     s.check('new version added, old ones kept', before.every(v => after.includes(v)) && after.includes(r.id), after);
-    // a really new website version is kept on the phone on purpose (it is a real, switchable version)
+    // 真正新的网站版本会被有意保留在手机上（它是一个真实、可切换的版本）
   } else {
     s.check('no duplicate version created', after.length === before.length, after);
   }
   await sp.ev(`document.getElementById('modal').hidden = true; true`);
-  // "-v time" format: "11-25 20:31:02.123 E/AndroidRuntime( 1234): FATAL EXCEPTION: ..."
+  // "-v time" 格式："11-25 20:31:02.123 E/AndroidRuntime( 1234): FATAL EXCEPTION: ..."
   s.check('no crash in log', !/FATAL EXCEPTION|E\/AndroidRuntime/.test(L.logcat(['AndroidRuntime'])));
   await sp.ev('BeeShell.close()');
   sp.close();

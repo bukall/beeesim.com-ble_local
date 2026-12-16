@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12+: allowBackup="false" only stops cloud backup, device-to-device transfer still copies
-     app data. Nothing of this app may leave the phone (login token in WebView storage, plugin config,
-     downloaded versions): every domain is excluded from both. -->
+<!-- Android 12+：allowBackup="false" 只阻止云备份，设备间迁移仍会复制 App 数据。
+     本 App 的任何数据都不得离开手机（WebView 存储里的登录令牌、插件配置、
+     已下载版本）：所有 domain 在两者中都被排除。 -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="." />

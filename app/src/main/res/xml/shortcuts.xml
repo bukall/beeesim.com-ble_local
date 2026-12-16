@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- static shortcuts exist since API 25; on API 24 this file is simply ignored -->
+<!-- 静态快捷方式从 API 25 起才有；在 API 24 上此文件会被直接忽略 -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     tools:targetApi="25">

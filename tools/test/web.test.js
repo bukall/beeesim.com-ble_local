@@ -1,5 +1,5 @@
-// Functional test of the website inside the app (non-destructive: never enables/disables/deletes
-// eSIM profiles, never upgrades firmware, never logs in).
+// App 内网站的功能测试（无破坏性：从不启用/禁用/删除
+// eSIM profile，从不升级固件，从不登录）。
 'use strict';
 const L = require('./lib');
 const B = require('./beesim');
@@ -13,8 +13,8 @@ async function run(s) {
 
   const boot = await p.ev(`({site: __BEE_BOOT__.site.id, plugins: __BEE_BOOT__.plugins.map(x => x.id), bt: !!navigator.bluetooth})`);
   s.check('page boots with core + plugins', boot.bt && boot.plugins.length > 0, boot);
-  // es9-direct: the default (off) is checked in core (manifest); here: the hook is active exactly when
-  // the plugin is enabled on this phone (the user may have switched it on)
+  // es9-direct：默认值（关闭）在 core 测试里检查（manifest）；这里检查：钩子恰好在
+  // 该插件在这台手机上启用时才生效（用户可能已经把它打开）
   const es9 = await p.ev(`({injected: __BEE_BOOT__.plugins.some(x => x.id === 'es9-direct'), hook: !!window.__beeEs9Direct})`);
   s.check('es9-direct hook active only when the plugin is enabled', es9.injected === es9.hook, es9);
 
@@ -32,7 +32,7 @@ async function run(s) {
     const eid = await p.ev(`(() => { const e = [...document.querySelectorAll('div,p,span')].find(x => /^EID\\s*\\d{32}$/.test(x.textContent.trim())); if (!e) return null; (e.querySelector('.iconify') || e).click(); return e.textContent.trim(); })()`);
     await L.sleep(800);
     const clip = await p.ev('navigator.clipboard.readText()');
-    // the copied value must be the 32-digit EID itself (an empty clipboard must not pass)
+    // 复制的值必须就是 32 位 EID 本身（剪贴板为空不能通过）
     const digits = (eid || '').replace(/\D/g, '');
     s.check('copy EID via native clipboard', digits.length === 32 && String(clip || '').replace(/\D/g, '') === digits, { eid, clip });
   });
@@ -70,13 +70,13 @@ async function run(s) {
     await L.sleep(1000);
     s.check('tlv parser', /"tag": "4F"/.test(await p.ev('__t.text()')));
   });
-  // A-R4: the site reloads itself (e.g. language switch): the native side must drop the old page's
-  // connection, and the new page must be able to connect again
+  // A-R4：网站自行重新加载（例如切换语言）：原生端必须断开旧页面的连接，
+  // 并且新页面必须能再次连接
   await s.step('page reload resets native BLE', async () => {
     await B.home(p);
     if (!await p.ev('__t.connected()')) await B.connect(p);
     const drops = () => (L.logcat(['BeeBLE']).match(/page closed: dropping 1 connection/g) || []).length;
-    const before = drops();   // (no log clearing: the final "no BLE errors" check must see the whole run)
+    const before = drops();   // （不清空日志：最后的 "no BLE errors" 检查要看到整个运行过程）
     await p.ev('location.reload(); true').catch(() => {});
     await L.sleep(2000);
     await p.waitFor(`!!document.querySelector('#app') && !!document.querySelector('#app').__vue_app__`, 15000);

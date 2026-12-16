@@ -1,10 +1,10 @@
-// Single-command DevTools helper for the app's WebViews (debug build).
-//   node tools/cdp.js eval "<js expression>"        evaluate in the main page, print JSON result
-//   node tools/cdp.js evalfile <file.js>            same, expression read from a file (avoids shell quoting)
-//   node tools/cdp.js console <seconds>             stream console messages + exceptions
-//   node tools/cdp.js shot <file.jpg>               page screenshot
-//   node tools/cdp.js url                           print the page URL
-// Set URLMATCH=app.beesim.local to talk to the settings page instead of the website.
+// 面向应用 WebView 的单命令 DevTools 辅助工具（debug 构建）。
+//   node tools/cdp.js eval "<js expression>"        在主页面中求值，输出 JSON 结果
+//   node tools/cdp.js evalfile <file.js>            同上，表达式从文件读取（避免 shell 引号问题）
+//   node tools/cdp.js console <seconds>             持续输出 console 消息 + 异常
+//   node tools/cdp.js shot <file.jpg>               页面截图
+//   node tools/cdp.js url                           输出页面 URL
+// 设置 URLMATCH=app.beesim.local 可改为与设置页而不是网站交互。
 'use strict';
 const fs = require('fs');
 const L = require('./test/lib');

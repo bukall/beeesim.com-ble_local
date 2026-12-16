@@ -4,10 +4,9 @@
         <item name="android:colorPrimary">#51a2ff</item>
         <item name="android:colorPrimaryDark">#51a2ff</item>
         <item name="android:colorAccent">#51a2ff</item>
-        <!-- Cold-start window color. Android 13+: MainActivity.applyWindowTheme() picks AppTheme or
-             AppTheme.Light for the NEXT launch's splash (SplashScreen.setSplashScreenTheme), so light
-             users never see black and dark users never see white. Below 13 the default theme (OLED
-             black) is used. -->
+        <!-- 冷启动窗口颜色。Android 13+：MainActivity.applyWindowTheme() 与 SettingsActivity.applyTheme()（都经 App.rememberSplash()）为下一次
+             启动的启动画面选择 AppTheme 或 AppTheme.Light（SplashScreen.setSplashScreenTheme），这样
+             浅色用户不会看到黑屏，深色用户不会看到白屏。低于 13 时使用默认主题（OLED 纯黑）。 -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowBackground">@android:color/black</item>

@@ -1,6 +1,6 @@
 import sys
 from PIL import Image
-# usage: pair.py out.jpg a.jpg b.jpg [c.jpg]
+# 用法：pair.py out.jpg a.jpg b.jpg [c.jpg]
 out, files = sys.argv[1], sys.argv[2:]
 ims = [Image.open(f).convert('RGB') for f in files]
 w = 360

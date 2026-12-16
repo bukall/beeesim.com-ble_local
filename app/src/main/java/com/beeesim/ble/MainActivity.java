@@ -50,8 +50,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Offline BeeSIM BLE app: a Chromium WebView (Android System WebView) that loads the
- * mirrored https://beeesim.com/ble/ from APK assets, plus a native Web Bluetooth bridge.
+ * 离线版 BeeSIM BLE App：一个 Chromium WebView（Android System WebView），从 APK assets 加载
+ * 镜像的 https://beeesim.com/ble/，外加一个原生 Web Bluetooth 桥接。
  */
 public class MainActivity extends Activity {
     private static final String TAG = "BeeSIM";
@@ -68,7 +68,7 @@ public class MainActivity extends Activity {
     private View statusBg, navBg;
     private LocalAssetServer server;
     private BleBridge ble;
-    // origin of the document currently shown: the native bridge only answers https://beeesim.com
+    // 当前显示文档的来源：原生桥接只应答 https://beeesim.com
     private volatile boolean trustedPage = true;
     private long lastBack;
     private static long lastRendererGone;
@@ -97,8 +97,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = ExtPrefs.get(this, "app");
         prefs.edit().putBoolean("dirty", false).apply();
-        // log / debugging switches: App.init (Application.onCreate)
-        // before anything reads the active version (window theme, asset server)
+        // 日志 / 调试开关：见 App.init（Application.onCreate）
+        // 在任何地方读取当前版本之前执行（窗口主题、asset server）
         String adopted = VersionManager.get(this).adoptNewBundled();
         if (adopted != null) Toast.makeText(this, adopted, Toast.LENGTH_LONG).show();
         buildLayout();
@@ -110,9 +110,9 @@ public class MainActivity extends Activity {
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
-        // nothing this app serves or links to is a content:// URI (file picker results go through
-        // MediaStore/ContentResolver in Java, never loaded back into the WebView); disabling this
-        // shrinks the attack surface with no loss of functionality.
+        // 本 App 提供或链接的内容都不是 content:// URI（文件选择器的结果在 Java 里经由
+        // MediaStore/ContentResolver 处理，从不再加载回 WebView）；关闭它可以
+        // 缩小攻击面，且不损失任何功能。
         s.setAllowContentAccess(false);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
@@ -137,9 +137,9 @@ public class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
-        // Bluetooth switched on/off -> navigator.bluetooth 'availabilitychanged'
+        // 蓝牙开/关 -> navigator.bluetooth 'availabilitychanged'
         android.content.IntentFilter f = new android.content.IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
-        // protected system broadcast, sent by the Bluetooth process (another uid): must be EXPORTED
+        // 受保护的系统广播，由蓝牙进程（另一个 uid）发送：必须为 EXPORTED
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(btState, f, Context.RECEIVER_EXPORTED);
         else registerReceiver(btState, f);
 
@@ -148,7 +148,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------------ layout / edge-to-edge
+    // ------------------------------------------------------------------ 布局 / edge-to-edge
     private void buildLayout() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -224,12 +224,21 @@ public class MainActivity extends Activity {
         return "https".equalsIgnoreCase(u.getScheme()) && LocalAssetServer.isAppHost(u.getHost());
     }
 
-    // ------------------------------------------------------------------ back navigation
+    /** 权限请求的来源：必须是 https 且是本站的页面（不是只有 host 对得上） */
+    private static boolean isTrustedOrigin(Uri u) {
+        if (u == null || !"https".equalsIgnoreCase(u.getScheme()) || !LocalAssetServer.isAppHost(u.getHost())) return false;
+        String path = u.getPath();
+        return path == null || path.isEmpty() || path.equals("/") || path.equals("/ble") || path.startsWith("/ble/");
+    }
+
+    // ------------------------------------------------------------------ 返回导航
     private void handleBack() {
         if (webView == null) { finish(); return; }
-        // overlays rendered by plugins (device chooser, menus) close first
+        // 插件渲染的浮层（设备选择框、菜单）先关闭
         webView.evaluateJavascript("(window.BeeApp&&BeeApp.handleBack&&BeeApp.handleBack())?1:0", r -> {
             if ("1".equals(r)) return;
+            // 异步回调：期间渲染进程可能已经丢失（webView 已置空）
+            if (webView == null) return;
             if (webView.canGoBack()) { webView.goBack(); return; }
             long now = System.currentTimeMillis();
             if (prefs.getBoolean("exit_confirm", true) && now - lastBack > 2000) {
@@ -241,7 +250,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ------------------------------------------------------------------ helpers used by the bridge / plugins
+    // ------------------------------------------------------------------ 供桥接 / 插件使用的辅助方法
     VersionManager.Version currentVersion() { return server == null ? null : server.version(); }
 
     boolean isDarkTheme() { return !"light".equals(PluginManager.get(this).theme(currentVersion())); }
@@ -249,28 +258,31 @@ public class MainActivity extends Activity {
     void toast(String msg) { runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()); }
 
     void haptic() {
-        runOnUiThread(() -> webView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP));
+        runOnUiThread(() -> {
+            WebView w = webView;   // onRenderProcessGone() -> recreate() 进行期间为 null
+            if (w != null) w.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        });
     }
 
     void openSettings() {
         runOnUiThread(() -> startActivity(new Intent(this, SettingsActivity.class)));
     }
 
-    /** window background behind the WebView, avoids white flashes in dark themes */
+    /** WebView 背后的窗口背景，避免深色主题下的白闪 */
     void applyWindowTheme() {
-        // theme of the version this page is running (Settings may have switched the active one already)
+        // 取本页正在运行的版本的主题（设置页可能已经切换了当前版本）
         String t = PluginManager.get(this).theme(server != null ? currentVersion() : VersionManager.get(this).active());
         int bg = "oled".equals(t) ? Color.BLACK : "dark".equals(t) ? 0xFF141416 : Color.WHITE;
         getWindow().getDecorView().setBackgroundColor(bg);
-        App.rememberSplash(this, t);   // next cold start: splash in the same brightness (Android 13+)
+        App.rememberSplash(this, t);   // 下次冷启动：启动画面用相同的明暗（Android 13+）
         if (webView != null) webView.setBackgroundColor(bg);
         if (!"light".equals(t)) {
             statusBg.setBackgroundColor(bg);
             navBg.setBackgroundColor(bg);
             setBarIcons(false, false);
         } else {
-            // back to light (e.g. dark-mode plugin switched off): undo the dark navigation bar; the
-            // status bar follows the page's theme-color, which the page pushes again when it loads
+            // 回到浅色（例如关闭了深色模式插件）：撤销深色导航栏；状态栏
+            // 跟随页面的 theme-color，页面加载时会再次推送它
             navBg.setBackgroundColor(Color.WHITE);
             setBarIcons(null, true);
         }
@@ -306,7 +318,7 @@ public class MainActivity extends Activity {
 
     void setSystemBars(String status, String nav) {
         runOnUiThread(() -> {
-            // status and nav are applied independently: an invalid value for one must not block the other
+            // status 与 nav 各自独立应用：其中一个值无效不能妨碍另一个
             try {
                 if (status != null && !status.isEmpty()) {
                     int c = Color.parseColor(status.trim());
@@ -321,8 +333,8 @@ public class MainActivity extends Activity {
                     setBarIcons(null, isLight(c));
                 }
             } catch (Exception e) { Log.w(TAG, "bad navigation bar color " + nav); }
-            // debug builds: what was applied (the test suite checks this; phones with gesture navigation
-            // and no bottom inset show no navigation bar area, so it cannot be checked on screen)
+            // debug 构建：记录实际应用的值（测试套件会检查它；使用手势导航且底部 inset 为 0 的手机
+            // 没有导航栏区域，因此无法在屏幕上检查）
             if (BleLog.mirror) Log.d(TAG, "system bars status=" + status + " nav=" + nav);
         });
     }
@@ -337,8 +349,8 @@ public class MainActivity extends Activity {
         applyWindowTheme();
     }
 
-    /** Android 12 and below. On 13+ (incl. 16's predictive back gesture) the OnBackInvokedCallback
-     *  registered in onCreate handles back (enableOnBackInvokedCallback="true"), not this method. */
+    /** Android 12 及以下。在 13+（包括 16 的预测性返回手势）上由 onCreate 中注册的
+     *  OnBackInvokedCallback 处理返回（enableOnBackInvokedCallback="true"），而不是这个方法。 */
     @SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
     @Override
@@ -360,21 +372,20 @@ public class MainActivity extends Activity {
             if ((scheme.equals("https") || scheme.equals("http"))
                     && LocalAssetServer.isAppHost(u.getHost())
                     && (path.equals("/ble") || path.startsWith("/ble/"))) {
-                return false;   // stay inside the app
+                return false;   // 留在 App 内
             }
             if (!request.isForMainFrame()) {
-                // a sub-frame (iframe) may not take the user to another app (payment/map iframes
-                // embed third-party content we don't want silently launching intents); but ordinary
-                // http(s) navigation WITHIN that frame (the site has none today, but may add one -
-                // e.g. a payment/map embed) is not a cross-app jump and should be allowed to load
-                // normally inside the iframe rather than being silently dropped. Logged either way
-                // so a future iframe addition does not look like it "just does nothing" with no trace.
+                // 子 frame（iframe）不能把用户带到其他 App（支付/地图 iframe 会嵌入
+                // 第三方内容，我们不希望它们悄悄启动 intent）；但该 frame 内部的普通
+                // http(s) 导航（网站目前没有，但以后可能会加——例如支付/地图嵌入）
+                // 不属于跨 App 跳转，应允许它在 iframe 内正常加载，而不是被悄悄丢弃。两种情况都会记日志，
+                // 以免将来加了 iframe 后看起来“什么也没发生”且毫无痕迹。
                 boolean webScheme = scheme.equals("https") || scheme.equals("http");
                 if (!webScheme) Log.w(TAG, "blocked non-web navigation from a sub-frame: " + u);
                 return !webScheme;
             }
-            // only a tap of the user opens another app directly; script navigations and server
-            // redirects (which may follow a script navigation) ask first
+            // 只有用户的点击才直接打开其他 App；脚本导航和服务器
+            // 重定向（可能紧跟在脚本导航之后）都要先询问
             if (request.hasGesture() && !request.isRedirect()) openExternal(u);
             else confirmExternal(u);
             return true;
@@ -383,10 +394,10 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
             trustedPage = isTrustedUrl(url);
-            // a new document (reload, language switch, version switch...): like Chrome, drop the GATT
-            // connections, scans and pending operations of the previous page
-            if (ble != null) ble.close();
-            keepScreenOn(false);   // wake locks of the previous page end with it
+            // 新文档（重新加载、切换语言、切换版本……）：与 Chrome 一样，丢弃上一页的 GATT 连接、扫描、
+            // 待处理操作和屏幕常亮。是否真的换了文档由 BleBridge 按文档序号判断（新文档已报到时不重复清理）
+            if (ble != null) ble.pageStarted(url);
+            else keepScreenOn(false);
         }
 
         @Override
@@ -395,31 +406,31 @@ public class MainActivity extends Activity {
         }
 
         @Override
-        @SuppressLint("NewApi")   // the system only calls this on API 26+, where RenderProcessGoneDetail exists (no AndroidX for @RequiresApi)
+        @SuppressLint("NewApi")   // 系统只在 API 26+ 调用它，那里才有 RenderProcessGoneDetail（没有 AndroidX，无法用 @RequiresApi）
         public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
             boolean crashed = detail != null && detail.didCrash();
             long now = android.os.SystemClock.elapsedRealtime();
             Log.e(TAG, "WebView renderer gone (" + (crashed ? "crash" : "killed by the system") + ")");
-            // Android's own guidance for this callback: remove the dead WebView from the view
-            // hierarchy and destroy it before doing anything else with the Activity. recreate()
-            // below rebuilds a fresh WebView via onCreate, but the one that just lost its renderer
-            // must not stay attached/interacted with in the meantime.
+            // Android 官方对此回调的建议：先把失效的 WebView 从视图
+            // 层级中移除并销毁，再对 Activity 做其他任何事。下面的 recreate()
+            // 会通过 onCreate 重建一个新的 WebView，但刚失去渲染进程的这个
+            // 在此期间不能继续挂在界面上/被操作。
             if (view != null) {
-                // the bridge's own `web` field points at this WebView too: stop it first, so a
-                // js() callback already queued cannot reach the destroyed instance in the few ms
-                // before recreate() runs onDestroy() (shutdown() is idempotent, onDestroy calls it again)
+                // 桥接自己的 `web` 字段也指向这个 WebView：先停掉它，以免已排队的
+                // js() 回调在 recreate() 执行 onDestroy() 之前的几毫秒内触及已销毁的实例
+                // （shutdown() 是幂等的，onDestroy 会再调用一次）
                 if (ble != null) ble.shutdown();
                 android.view.ViewParent parent = view.getParent();
                 if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(view);
                 view.destroy();
             }
-            // the Activity instance (and its lifecycle callbacks) survives until recreate() finishes
-            // tearing it down; null the field so onSaveInstanceState/onPause/onDestroy below do not
-            // call any method on this now-destroyed WebView (that is undefined behavior per the SDK).
+            // Activity 实例（及其生命周期回调）会一直存在，直到 recreate() 把它
+            // 拆除完毕；把字段置空，使下面的 onSaveInstanceState/onPause/onDestroy 不会
+            // 调用这个已销毁 WebView 的任何方法（按 SDK 的说法这是未定义行为）。
             webView = null;
             if (now - lastRendererGone < 15_000) {
-                // gone again right after a restart (crashed or killed): stop the loop instead of
-                // recreating forever
+                // 重启后马上又丢失（崩溃或被杀）：停止循环，而不是
+                // 无休止地重建
                 toast(t("页面连续崩溃，请重新打开 App", "The page keeps crashing, please reopen the app"));
                 finish();
                 return true;
@@ -434,8 +445,8 @@ public class MainActivity extends Activity {
         @Override
         public void onPermissionRequest(PermissionRequest request) {
             runOnUiThread(() -> {
-                Uri origin = request.getOrigin();   // the SDK documents this as never null, but an OEM WebView build is not a contract we control
-                if (origin == null || !LocalAssetServer.isAppHost(origin.getHost())) {
+                Uri origin = request.getOrigin();   // SDK 文档说它永不为 null，但厂商定制的 WebView 不是我们能控制的契约
+                if (!isTrustedOrigin(origin)) {
                     request.deny();
                     return;
                 }
@@ -449,7 +460,7 @@ public class MainActivity extends Activity {
                 if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                     request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
                 } else {
-                    // only one system dialog at a time: an older pending request is answered (denied)
+                    // 同一时间只弹一个系统对话框：较早的待处理请求会被应答（拒绝）
                     if (pendingWebPermission != null && pendingWebPermission != request) pendingWebPermission.deny();
                     boolean asking = pendingWebPermission != null;
                     pendingWebPermission = request;
@@ -474,7 +485,7 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onConsoleMessage(ConsoleMessage m) {
-            // page console can contain tokens / ICCIDs: mirrored to logcat in debug builds only
+            // 页面 console 可能含有令牌 / ICCID：仅在 debug 构建中镜像到 logcat
             if (BleLog.mirror) Log.d(TAG, "[console] " + m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
             return true;
         }
@@ -491,11 +502,31 @@ public class MainActivity extends Activity {
 
     private void openExternal(Uri u) {
         try {
-            Intent i = "intent".equals(u.getScheme())
-                    ? Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME)
-                    : new Intent(Intent.ACTION_VIEW, u);
-            // standard intent:// hardening: a web link must never target an explicit (possibly
-            // non-exported) component of this or another app, nor smuggle one in via a selector
+            String scheme = u == null || u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+            Intent i;
+            if ("intent".equals(scheme)) {
+                // 网页的 intent:// 链接：只接受其中承载的 http(s) 链接本身，重新构造一个干净的
+                // ACTION_VIEW Intent（丢弃 action/extras/flags/categories/selector），
+                // 不能借隐式 Intent 拉起其他 App 的任意组件或夹带参数
+                Intent parsed = Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME);
+                Uri data = parsed.getData();
+                if (!Intent.ACTION_VIEW.equals(parsed.getAction()) || data == null) {
+                    Toast.makeText(this, t("无法打开链接：", "Cannot open link: ") + u, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String ds = data.getScheme() == null ? "" : data.getScheme().toLowerCase(Locale.ROOT);
+                if (!"https".equals(ds) && !"http".equals(ds)) {
+                    Toast.makeText(this, t("无法打开链接：", "Cannot open link: ") + u, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                i = new Intent(Intent.ACTION_VIEW, data);
+            } else if ("https".equals(scheme) || "http".equals(scheme)) {
+                i = new Intent(Intent.ACTION_VIEW, u);
+            } else {
+                // 只允许网页链接（http/https）；tel:/mailto:/自定义 scheme 等一律不启动
+                Toast.makeText(this, t("无法打开链接：", "Cannot open link: ") + u, Toast.LENGTH_SHORT).show();
+                return;
+            }
             i.addCategory(Intent.CATEGORY_BROWSABLE);
             i.setComponent(null);
             i.setSelector(null);
@@ -505,37 +536,38 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------------ downloads
+    // ------------------------------------------------------------------ 下载
     private void onDownload(String url, String disposition, String mime) {
         String name = URLUtil.guessFileName(url, disposition, mime);
         if (url.startsWith("blob:") || url.startsWith("data:")) {
+            if (webView == null) return;   // 页面已拆除：没有谁可以读取 blob 了
             webView.evaluateJavascript("window.__beeBLE&&window.__beeBLE.saveUrl("
                     + org.json.JSONObject.quote(url) + "," + org.json.JSONObject.quote(name) + ")", null);
         } else {
-            // same "ask before leaving the app" policy as shouldOverrideUrlLoading's non-gesture case
+            // 与 shouldOverrideUrlLoading 中非手势情况相同的“离开 App 前先询问”策略
             confirmExternal(Uri.parse(url));
         }
     }
 
-    /** Saves base64 content to Download/BeeSIM, returns a human readable location. */
+    /** 把 base64 内容保存到 Download/BeeSIM，返回便于人阅读的位置。 */
     String saveFile(String name, String mime, String b64) throws Exception {
         byte[] data = Base64.decode(b64, Base64.DEFAULT);
         String safe = (name == null ? "" : name).replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_").trim();
-        if (safe.replace(".", "").isEmpty()) safe = "download";   // empty / "." / ".." names
+        if (safe.replace(".", "").isEmpty()) safe = "download";   // 空 / "." / ".." 文件名
         String where;
         if (Build.VERSION.SDK_INT >= 29) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.MediaColumns.DISPLAY_NAME, safe);
             cv.put(MediaStore.MediaColumns.MIME_TYPE, mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
             cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/BeeSIM");
-            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);   // hidden from other apps until complete
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);   // 写完之前对其他 App 隐藏
             Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) throw new IllegalStateException("MediaStore insert failed");
             try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                 if (os == null) throw new java.io.IOException("cannot open " + uri);
                 os.write(data);
             } catch (Exception e) {
-                try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) { }   // no empty leftovers
+                try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) { }   // 不留下空文件
                 throw e;
             }
             ContentValues done = new ContentValues();
@@ -551,13 +583,13 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
             where = "Download/BeeSIM/" + actual;
         } else {
-            // Android 9 and below: app folder (no storage permission needed); the message names it
+            // Android 9 及以下：App 目录（无需存储权限）；提示消息会写明位置
             File base = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-            if (base == null) base = new File(getFilesDir(), "Download");   // external storage unavailable right now
+            if (base == null) base = new File(getFilesDir(), "Download");   // 外部存储此刻不可用
             File dir = new File(base, "BeeSIM");
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
-            File f = uniqueFile(dir, safe);   // MediaStore (Android 10+) dedupes names on its own; this path must do it too
+            File f = uniqueFile(dir, safe);   // MediaStore（Android 10+）会自己处理重名；这条路径也必须处理
             try (FileOutputStream os = new FileOutputStream(f)) { os.write(data); }
             where = f.getAbsolutePath();
         }
@@ -566,7 +598,7 @@ public class MainActivity extends Activity {
         return where;
     }
 
-    /** "name (1).ext", "name (2).ext", ... - same disambiguation MediaStore itself does on Android 10+ */
+    /** "name (1).ext"、"name (2).ext"…… - 与 Android 10+ 上 MediaStore 自身的重名区分方式相同 */
     private static File uniqueFile(File dir, String name) {
         File f = new File(dir, name);
         if (!f.exists()) return f;
@@ -580,7 +612,7 @@ public class MainActivity extends Activity {
         return f;
     }
 
-    // ------------------------------------------------------------------ Bluetooth permissions / state
+    // ------------------------------------------------------------------ 蓝牙权限 / 状态
     private String[] blePermissions() {
         if (Build.VERSION.SDK_INT >= 31) {
             return new String[]{Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT};
@@ -598,7 +630,7 @@ public class MainActivity extends Activity {
 
     void ensureBlePermissions(BoolCallback cb) {
         if (hasBlePermissions()) { cb.done(true); return; }
-        // a request whose result never came back (activity recreated meanwhile) must not block forever
+        // 结果一直没回来的请求（期间 activity 被重建）不能永远阻塞
         if (!blePermCallbacks.isEmpty() && System.currentTimeMillis() - blePermAskedAt > 60_000) finishBlePerm(false);
         blePermCallbacks.add(cb);
         if (blePermCallbacks.size() == 1) {
@@ -637,7 +669,18 @@ public class MainActivity extends Activity {
         for (BoolCallback c : l) c.done(ok);
     }
 
-    /** Android <= 11 only returns BLE scan results while Location is switched on. */
+    /** 为当前页面弹出的“需要开启定位”对话框；页面切换时由 BleBridge.dropPageResources 关闭 */
+    private AlertDialog locationDialog;
+
+    /** 关闭为当前页面弹出的对话框（主线程调用） */
+    void dismissPageDialogs() {
+        if (locationDialog != null) {
+            try { locationDialog.dismiss(); } catch (Exception ignored) { }
+            locationDialog = null;
+        }
+    }
+
+    /** Android <= 11 只有在开启“位置信息”时才会返回 BLE 扫描结果。 */
     boolean ensureLocationForScan() {
         if (Build.VERSION.SDK_INT >= 31) return true;
         LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
@@ -645,8 +688,8 @@ public class MainActivity extends Activity {
         if (lm == null) on = true;
         else if (Build.VERSION.SDK_INT >= 28) on = lm.isLocationEnabled();
         else on = lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
-        if (!on) {
-            new AlertDialog.Builder(this)
+        if (!on && (locationDialog == null || !locationDialog.isShowing()) && !isFinishing()) {
+            locationDialog = new AlertDialog.Builder(this)
                     .setTitle(t("需要开启定位", "Location required"))
                     .setMessage(t("Android 11 及以下系统扫描蓝牙设备需要开启“位置信息”服务。", "Android 11 and below require Location services to scan for Bluetooth devices."))
                     .setPositiveButton(t("去开启", "Open settings"), (d, w) -> {
@@ -658,7 +701,7 @@ public class MainActivity extends Activity {
         return on;
     }
 
-    // ------------------------------------------------------------------ results
+    // ------------------------------------------------------------------ 结果回调
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
@@ -691,7 +734,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------------ lifecycle
+    // ------------------------------------------------------------------ 生命周期
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
@@ -701,12 +744,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView == null) return;   // torn down by onRenderProcessGone(); recreate() is already under way
+        if (webView == null) return;   // 已被 onRenderProcessGone() 拆除；recreate() 正在进行
         webView.onResume();
         if (prefs.getBoolean("clear_main_webview_cache", false)) {
-            // "clear web data" in Settings runs in a different WebView (ShellBridge there has no
-            // reference to this one): it sets this flag instead so the main page's own HTTP/JS
-            // cache is actually wiped too, not just the settings page's.
+            // 设置页里的“清除网页数据”运行在另一个 WebView 中（那里的 ShellBridge 没有
+            // 这个 WebView 的引用）：它改为设置这个标志，使主页面自己的 HTTP/JS
+            // 缓存也真正被清空，而不只是设置页的缓存。
             prefs.edit().putBoolean("clear_main_webview_cache", false).apply();
             webView.clearCache(true);
         }
@@ -717,7 +760,7 @@ public class MainActivity extends Activity {
             server.reload();
             applyWindowTheme();
             String after = server.version() == null ? "" : server.version().id;
-            if (ble != null) ble.close();          // source/plugins changed: start from a clean page
+            if (ble != null) ble.close();          // 源码/插件变了：从一个干净的页面重新开始
             if (!before.equals(after)) webView.loadUrl(START_URL);
             else webView.reload();
         }
@@ -726,15 +769,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         if (webView != null) webView.onPause();
+        ExtPrefs.flushAll();   // 刚应用的设置必须在进程可能被杀之前落盘
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         try { unregisterReceiver(btState); } catch (Exception ignored) { }
-        // answers below go to a page that is being destroyed: the bridge drops them (no destroyed-WebView calls)
+        // 下面的应答发往一个正在销毁的页面：桥接会丢弃它们（不会调用已销毁的 WebView）
         if (ble != null) ble.shutdown();
-        // pending web requests can no longer be answered by this activity
+        // 待处理的网页请求已无法由这个 activity 应答
         if (pendingWebPermission != null) { try { pendingWebPermission.deny(); } catch (Exception ignored) { } pendingWebPermission = null; }
         if (fileCallback != null) { fileCallback.onReceiveValue(null); fileCallback = null; }
         finishBlePerm(false);

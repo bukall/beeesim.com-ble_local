@@ -2,7 +2,7 @@ package com.beeesim.ble;
 
 import java.util.Locale;
 
-/** Chinese / English texts of the native side (same rule as MainActivity / BleBridge t(zh, en)). */
+/** 原生端的中文 / 英文文本（规则与 MainActivity / BleBridge 的 t(zh, en) 相同）。 */
 final class I18n {
     private I18n() { }
 

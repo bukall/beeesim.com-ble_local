@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- default = English (same rule as the native texts I18n.t / t(zh, en)); Chinese: values-zh -->
+<!-- 默认 = 英文（与原生文本 I18n.t / t(zh, en) 的规则相同）；中文见 values-zh -->
 <resources>
     <string name="app_name">BeeSIM</string>
     <string name="settings">Settings</string>

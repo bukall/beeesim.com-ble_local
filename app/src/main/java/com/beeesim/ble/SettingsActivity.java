@@ -23,7 +23,7 @@ import android.window.OnBackInvokedDispatcher;
 
 import java.io.IOException;
 
-/** App settings (theme, source versions, plugins, Bluetooth log …) rendered from assets/shell/. */
+/** App 设置（主题、源码版本、插件、蓝牙日志 …），由 assets/shell/ 渲染。 */
 public class SettingsActivity extends Activity {
     static final String HOST = "app.beesim.local";
     private WebView web;
@@ -31,16 +31,16 @@ public class SettingsActivity extends Activity {
     private ShellBridge shell;
     private volatile String currentHost = HOST;
 
-    /** the BeeShell interface only answers our own settings page (it is exposed to every frame) */
+    /** BeeShell 接口只应答我们自己的设置页（它对每个 frame 都可见） */
     boolean isTrustedPage() { return HOST.equals(currentHost); }
 
-    /** host of an https url, or null (http / other schemes are never trusted) */
+    /** https url 的 host，否则返回 null（http / 其他 scheme 一律不信任） */
     private static String trustedHost(String url) {
         Uri u = Uri.parse(url);
         return "https".equalsIgnoreCase(u.getScheme()) ? u.getHost() : null;
     }
 
-    /** opens an http(s) link in another app; never an explicit component (same hardening as MainActivity) */
+    /** 在其他 App 中打开 http(s) 链接；从不指定显式组件（与 MainActivity 相同的加固） */
     void openExternal(Uri u) {
         String scheme = u == null || u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.ROOT);
         if (!scheme.equals("https") && !scheme.equals("http")) return;
@@ -53,7 +53,7 @@ public class SettingsActivity extends Activity {
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle b) {
-        super.onCreate(b);   // debugging / log switches: App.init
+        super.onCreate(b);   // 调试 / 日志开关：见 App.init
         root = new FrameLayout(this);
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
@@ -95,30 +95,32 @@ public class SettingsActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                // returning null here would fall through to the real network for this request -
-                // shouldOverrideUrlLoading below only ever sees top-level navigations, not a
-                // sub-resource load (img/script/css/fetch/XHR, or an iframe's own first request).
-                // This page's own assets never reference any host but our own (checked: no fetch()/
-                // XHR, no non-HOST URL besides the one inert, never-loaded-in-WebView string opened
-                // via B.openUrl() in the system browser) - so denying every other host here turns
-                // "this WebView never reaches the real network" into something the code enforces,
-                // not just something the current asset content happens to never trigger.
+                // 这里返回 null 会让这个请求落到真实网络上 -
+                // 下面的 shouldOverrideUrlLoading 只会看到顶层导航，看不到子资源加载
+                // （img/script/css/fetch/XHR，或 iframe 自己的首个请求）。
+                // 本页自己的资源除了我们自己的 host 外不引用任何 host（已核对：没有 fetch()/
+                // XHR，除了那个惰性的、从不在 WebView 中加载、而是通过 B.openUrl() 在系统浏览器中
+                // 打开的字符串外，没有非 HOST 的 URL）- 所以在这里拒绝其他所有 host，就把
+                // “这个 WebView 永远不访问真实网络”变成了由代码强制保证的事，
+                // 而不只是当前资源内容恰好从不触发。
                 if (!HOST.equals(u.getHost())) return LocalAssetServer.notFound();
-                if (!"GET".equalsIgnoreCase(r.getMethod())) return LocalAssetServer.notFound();   // never the network either
+                if (!"GET".equalsIgnoreCase(r.getMethod())) return LocalAssetServer.notFound();   // 同样绝不走网络
                 String path = u.getPath() == null || u.getPath().equals("/") ? "/settings.html" : u.getPath();
                 String asset = "shell" + path;
                 try {
-                    // our own host: never fall through to the network (".local" would even go to mDNS)
+                    // 我们自己的 host：绝不落到网络上（".local" 甚至会走 mDNS）
                     if (!VersionManager.get(SettingsActivity.this).assetExists(asset)) return LocalAssetServer.notFound();
                     return LocalAssetServer.response(asset, getAssets().open(asset), false);
                 } catch (IOException e) {
-                    return LocalAssetServer.notFound();   // our own host: never fall through to the network on a read failure either
+                    return LocalAssetServer.notFound();   // 我们自己的 host：读取失败时也绝不落到网络上
                 }
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest r) {
                 if (HOST.equals(r.getUrl().getHost())) return false;
+                // 子框架不能把用户带到其他 App（与 MainActivity 的规则一致）
+                if (!r.isForMainFrame()) return true;
                 openExternal(r.getUrl());
                 return true;
             }
@@ -132,22 +134,40 @@ public class SettingsActivity extends Activity {
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 currentHost = trustedHost(url);
             }
+
+            @Override
+            @SuppressLint("NewApi")   // 系统只在 API 26+ 调用它，那里才有 RenderProcessGoneDetail
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                // 同一个 App 的 WebView 共用渲染进程：返回 false（默认）会让系统杀掉整个 App 进程，
+                // 主界面自己的恢复逻辑也就没用了。与 MainActivity 同样处理：移除并销毁失效的 WebView、
+                // 字段置空，然后关闭设置页（主界面会在自己的 onRenderProcessGone 里重建它的 WebView）。
+                android.util.Log.e("BeeShell", "WebView renderer gone (" + (detail != null && detail.didCrash() ? "crash" : "killed by the system") + ")");
+                if (shell != null) shell.detach();
+                if (view != null) {
+                    android.view.ViewParent p = view.getParent();
+                    if (p instanceof android.view.ViewGroup) ((android.view.ViewGroup) p).removeView(view);
+                    view.destroy();
+                }
+                web = null;
+                finish();
+                return true;
+            }
         });
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
-        // the intent may come from a launcher shortcut (or, in debug builds where this activity is
-        // exported for the test suite, from adb / other apps): only accept the known deep links
+        // intent 可能来自启动器快捷方式（或者在 debug 构建里——那里本 activity 为测试套件而 export——
+        // 来自 adb / 其他 App）：只接受已知的深层链接
         String page = getIntent().getStringExtra("page");
         if (page != null && !page.matches("log|versions|plugins")) page = null;
         web.loadUrl("https://" + HOST + "/settings.html?theme=" + PluginManager.get(this).theme() + (page != null ? "#" + page : ""));
     }
 
-    /** colors for the window behind the page + light/dark system bar icons */
+    /** 页面背后窗口的颜色 + 系统栏图标的浅色/深色 */
     void applyTheme() {
         runOnUiThread(() -> {
             String t = PluginManager.get(this).theme();
-            App.rememberSplash(this, t);   // a shortcut can cold-start straight into Settings
+            App.rememberSplash(this, t);   // 快捷方式可以冷启动直接进入设置页
             int bg = "oled".equals(t) ? 0xFF000000 : "dark".equals(t) ? 0xFF141416 : 0xFFF2F3F7;
             root.setBackgroundColor(bg);
             if (web != null) web.setBackgroundColor(bg);
@@ -166,7 +186,7 @@ public class SettingsActivity extends Activity {
         });
     }
 
-    /** system dark mode switched: re-theme in place instead of recreating (keeps the current page) */
+    /** 系统深色模式切换：原地重新应用主题，而不是重建（保留当前页面） */
     @Override
     public void onConfigurationChanged(android.content.res.Configuration cfg) {
         super.onConfigurationChanged(cfg);
@@ -175,12 +195,13 @@ public class SettingsActivity extends Activity {
     }
 
     private void handleBack() {
+        if (web == null) { finish(); return; }   // 渲染进程已丢失（见 onRenderProcessGone）
         web.evaluateJavascript("window.shell&&shell.back&&shell.back()", r -> {
             if (!"true".equals(r)) finish();
         });
     }
 
-    /** Android 12 and below; 13+ uses the OnBackInvokedCallback registered in onCreate. */
+    /** Android 12 及以下；13+ 使用在 onCreate 中注册的 OnBackInvokedCallback。 */
     @SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
     @Override
@@ -188,11 +209,17 @@ public class SettingsActivity extends Activity {
 
     @Override
     public void finish() {
-        // opened from the launcher shortcut: return to the app instead of leaving it
+        // 从启动器快捷方式打开：返回 App，而不是离开它
         if (isTaskRoot()) {
             startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
         super.finish();
+    }
+
+    @Override
+    protected void onPause() {
+        ExtPrefs.flushAll();   // 见 ExtPrefs.flushAll：在这里改的设置必须能在进程被杀后保留
+        super.onPause();
     }
 
     @Override

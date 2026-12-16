@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Rules of SiteRefs (same cases as tools/test/mirror_rules_test.py for tools/mirror.py). */
+/** SiteRefs 的规则（与 tools/test/mirror_rules_test.py 对 tools/mirror.py 的用例相同）。 */
 public class SiteRefsTest {
     private static Boolean strength(SiteRefs.Refs r, String path) { return r.paths.get(path); }
 
@@ -31,7 +31,7 @@ public class SiteRefsTest {
     }
 
     @Test public void bareStringIsWeakAndItsAbsenceIsNotCritical() {
-        // N1: a library string like "worker.js" must not abort the sync when neither spelling exists
+        // N1：两种写法都不存在时，像 "worker.js" 这样的库字符串不能中止同步
         SiteRefs.Refs r = SiteRefs.parse("var w=\"worker.js\";", "/ble/assets/libs-x.js");
         assertEquals(Boolean.FALSE, strength(r, "/ble/assets/worker.js"));
         assertEquals(Boolean.FALSE, strength(r, "/ble/worker.js"));
@@ -45,23 +45,22 @@ public class SiteRefsTest {
     }
 
     @Test public void viteMapDepsAreStrongAndEitherSpellingIsEnough() {
-        // B-R3: "assets/x.js" in __vite__mapDeps is relative to /ble/, so /ble/assets/assets/x.js 404s
+        // B-R3：__vite__mapDeps 里的 "assets/x.js" 相对于 /ble/，所以 /ble/assets/assets/x.js 会 404
         String js = "const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=[\"assets/Page-1.js\",\"assets/s.css\"])))=>i.map(i=>d[i]);";
         SiteRefs.Refs r = SiteRefs.parse(js, "/ble/assets/index-x.js");
         assertEquals(Boolean.TRUE, strength(r, "/ble/assets/Page-1.js"));
         assertEquals(Boolean.TRUE, strength(r, "/ble/assets/assets/Page-1.js"));
         Set<String> ok = new HashSet<>(List.of("/ble/assets/Page-1.js", "/ble/assets/s.css"));
         assertNull(SiteRefs.critical(List.of("/ble/assets/assets/Page-1.js", "/ble/assets/assets/s.css"), strongOf(r), r.alt, ok));
-        // ...but if neither spelling exists it is a real missing chunk
+        // ……但如果两种写法都不存在，就是真的缺了 chunk
         assertEquals("/ble/assets/assets/Page-1.js",
                 SiteRefs.critical(List.of("/ble/assets/assets/Page-1.js", "/ble/assets/Page-1.js"), strongOf(r), r.alt, Collections.emptySet()));
     }
 
     @Test public void queryStringIsStrippedFromEveryBranch() {
-        // a root-relative reference ("/ble/...") must lose a cache-busting "?v=1" just like the
-        // absolute-URL and relative-resolve branches already do via URI.getPath() - otherwise
-        // SiteSync would save "x.js?v=1" on disk while LocalAssetServer looks up "x.js" (no query),
-        // a guaranteed offline 404.
+        // 根相对引用（"/ble/..."）也必须去掉防缓存的 "?v=1"，就像绝对 URL 和相对解析分支
+        // 已经通过 URI.getPath() 做到的那样——否则 SiteSync 会在磁盘上保存 "x.js?v=1"，
+        // 而 LocalAssetServer 查找的是 "x.js"（不带查询串），离线必然 404。
         SiteRefs.Refs r = SiteRefs.parse("<script src=\"/ble/assets/x.js?v=1\"></script>"
                 + "<link href=\"https://beeesim.com/ble/assets/y.css?v=2\">", "/ble/index.html");
         assertEquals(Boolean.TRUE, strength(r, "/ble/assets/x.js"));
@@ -70,12 +69,12 @@ public class SiteRefsTest {
     }
 
     @Test public void fragmentAndBaseJoinedQueryAreStrippedToo() {
-        // url(/ble/x.svg#icon) (CSS sprite) and the byBase spelling of a bare relative reference
-        // ("assets/z.js?v=3" -> /ble/assets/z.js) must not keep '#' / '?' in the saved file name
+        // url(/ble/x.svg#icon)（CSS 雪碧图）以及裸相对引用的 byBase 写法
+        // （"assets/z.js?v=3" -> /ble/assets/z.js）保存的文件名里都不能保留 '#' / '?'
         SiteRefs.Refs r = SiteRefs.parse("a{background:url(/ble/assets/i.svg#icon)} b{background:url(img/p.png?v=3)}", "/ble/assets/s.css");
         assertEquals(Boolean.TRUE, strength(r, "/ble/assets/i.svg"));
         assertEquals(Boolean.TRUE, strength(r, "/ble/assets/img/p.png"));
-        assertEquals(Boolean.TRUE, strength(r, "/ble/img/p.png"));   // byBase spelling
+        assertEquals(Boolean.TRUE, strength(r, "/ble/img/p.png"));   // byBase 写法
         for (String p : r.paths.keySet()) assertFalse(p, p.contains("?") || p.contains("#"));
         assertEquals("x.js", SiteRefs.stripQueryAndFragment("x.js#a?b"));
     }
@@ -94,8 +93,8 @@ public class SiteRefsTest {
     }
 
     /**
-     * Regression guard on the REAL bundled mirror: crawling it with these rules, every strong
-     * /ble/assets/ reference must exist locally - otherwise a sync of this very site would fail.
+     * 针对真实内置镜像的回归保护：用这些规则爬取它，每个指向 /ble/assets/ 的强引用都必须在本地存在——
+     * 否则同步这个网站本身就会失败。
      */
     @Test public void bundledMirrorHasEveryStrongScriptAndStyle() throws Exception {
         File versions = new File("src/main/assets/versions");

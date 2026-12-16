@@ -1,17 +1,17 @@
-# Default: normalize text files
+# 默认：规范化文本文件
 * text=auto
 
-# The mirrored website must stay byte-identical to what beeesim.com serves:
-# never convert line endings or touch these files in any way.
-# Only the website files themselves: version.json and versions/<id>/plugins/** are our own code
-# and must stay reviewable (normal text, normal diff).
+# 镜像的网站必须与 beeesim.com 提供的内容逐字节一致：
+# 绝不转换换行符，也不以任何方式改动这些文件。
+# 只限网站文件本身：version.json 和 versions/<id>/plugins/** 是我们自己的代码，
+# 必须保持可审阅（普通文本、普通 diff）。
 app/src/main/assets/versions/*/site/** -text -diff linguist-generated
 
-# Unix scripts must keep LF
+# Unix 脚本必须保持 LF
 gradlew text eol=lf
 *.sh text eol=lf
 
-# Binary
+# 二进制
 *.png binary
 *.jpg binary
 *.jar binary

@@ -1,4 +1,4 @@
-# --- build outputs / IDE ---
+# --- 构建产物 / IDE ---
 .gradle/
 build/
 app/build/
@@ -10,11 +10,11 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# --- local-only notes: never commit machine-identifying info (paths, device serials, MAC addrs) ---
+# --- 仅限本地的笔记：绝不提交能识别机器的信息（路径、设备序列号、MAC 地址） ---
 memory.local.md
 temp.md
 
-# --- release artifacts (APKs are built from source, publish them as GitHub releases) ---
+# --- 发布产物（APK 由源码构建，以 GitHub releases 发布） ---
 dist/
 *.apk
 *.aab
@@ -22,19 +22,19 @@ dist/
 *.keystore
 keystore.properties
 
-# --- logs / generated reports ---
+# --- 日志 / 生成的报告 ---
 build.log
 *.log
 tools/mirror_report.json
 
-# --- test output & scratch ---
+# --- 测试输出与临时文件 ---
 test-shots/
 tmp/
 _raw/
 versions/.tmp-*
 app/src/main/assets/versions/.tmp-*
 
-# --- OS / editors ---
+# --- 操作系统 / 编辑器 ---
 .DS_Store
 Thumbs.db
 desktop.ini
@@ -43,5 +43,5 @@ node_modules/
 __pycache__/
 *.pyc
 
-# --- unrelated local tool state, not part of this project ---
+# --- 无关的本地工具状态，不属于本项目 ---
 .mimosa/

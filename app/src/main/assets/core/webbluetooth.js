@@ -1,9 +1,9 @@
 /*
- * BeeSIM offline app – Web Bluetooth polyfill for Android WebView.
- * Android System WebView (Chromium) does NOT implement navigator.bluetooth,
- * so this script re-implements the subset of the Web Bluetooth API used by
- * beeesim.com/ble on top of the native bridge `window.BeeBLE` (BleBridge.java).
- * Requires core/bridge.js (window.BeeApp).
+ * BeeSIM 离线 App – 面向 Android WebView 的 Web Bluetooth polyfill。
+ * Android System WebView（Chromium）没有实现 navigator.bluetooth，
+ * 所以本脚本在原生桥接 `window.BeeBLE`（BleBridge.java）之上重新实现了
+ * beeesim.com/ble 用到的 Web Bluetooth API 子集。
+ * 依赖 core/bridge.js（window.BeeApp）。
  */
 (function () {
   'use strict';
@@ -15,7 +15,7 @@
     try { return new DOMException(msg, name); } catch (e) { var er = new Error(msg); er.name = name; return er; }
   }
 
-  // ---------------------------------------------------------------- UUID helpers
+  // ---------------------------------------------------------------- UUID 辅助函数
   var BASE = '-0000-1000-8000-00805f9b34fb';
   var NAMES = {
     generic_access: 0x1800, generic_attribute: 0x1801, device_information: 0x180a,
@@ -32,13 +32,13 @@
     if (NAMES.hasOwnProperty(s)) return canonical(NAMES[s]);
     throw new TypeError('Invalid Service name: \'' + u + '\'.');
   }
-  // Web Bluetooth GATT blocklist (WebBluetoothCG/registries gatt_blocklist.txt, same as Chrome)
+  // Web Bluetooth GATT 黑名单（WebBluetoothCG/registries gatt_blocklist.txt，与 Chrome 相同）
   var BLOCKED = [0x1812, 0x00060000, 0xfffd, 0xfff9, 0xfde2].map(canonical);
   BLOCKED.push('00001530-1212-efde-1523-785feabcd123', 'f000ffc0-0451-4000-b000-000000000000');
   var BLOCKED_CHARS = [0x2a03, 0x2a25].map(canonical);            // "exclude"
   var BLOCKED_CHAR_WRITES = [0x2a02].map(canonical);              // "exclude-writes"
 
-  // ---------------------------------------------------------------- bytes helpers
+  // ---------------------------------------------------------------- 字节辅助函数
   function toBytes(v) {
     if (v instanceof ArrayBuffer) return new Uint8Array(v);
     if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
@@ -54,16 +54,18 @@
     for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
     return new DataView(u.buffer);
   }
-  // Like Chrome, characteristic / server events bubble characteristic -> service -> device -> bluetooth;
-  // listeners always see the original object as event.target.
+  // 与 Chrome 一样，特征 / server 事件按 特征 -> 服务 -> device -> bluetooth 冒泡；
+  // 监听器看到的 event.target 始终是原始对象。
   function parentOf(t) {
     if (t instanceof BluetoothRemoteGATTCharacteristic) return t.service;
     if (t instanceof BluetoothRemoteGATTService) return t.device;
     if (t instanceof BluetoothDevice) return bluetooth;
     return null;
   }
-  // (one Event per level, because these objects are not DOM nodes; stopPropagation() /
-  //  stopImmediatePropagation() on any level still ends the bubbling like in Chrome)
+  // （每一层一个 Event，因为这些对象不是 DOM 节点；在任意一层调用 stopPropagation() 会结束冒泡，
+  //  stopImmediatePropagation() 还会阻止本层的 on<type> 处理函数。已知限制：原生 dispatchEvent 一次
+  //  会调用同一对象上所有 addEventListener 监听器，所以同对象上排在后面的监听器仍会执行——
+  //  网站目前每个对象只挂一个监听器。）
   function fire(target, type) {
     var stopped = false;
     for (var cur = target; cur && !stopped; cur = parentOf(cur)) {
@@ -78,7 +80,7 @@
     }
   }
 
-  // ---------------------------------------------------------------- classes
+  // ---------------------------------------------------------------- 类
   var devices = {};      // id -> BluetoothDevice
   var chars = {};        // key -> BluetoothRemoteGATTCharacteristic
 
@@ -156,7 +158,7 @@
   };
 
   function BluetoothRemoteGATTService(device, info) {
-    this._et = new EventTarget();   // services take part in event bubbling (see fire())
+    this._et = new EventTarget();   // 服务参与事件冒泡（见 fire()）
     this.device = device; this.uuid = info.uuid; this.isPrimary = !!info.isPrimary; this._inst = info.instance; this._chars = null;
   }
   ['addEventListener', 'removeEventListener', 'dispatchEvent'].forEach(function (m) {
@@ -177,10 +179,10 @@
     });
   };
   BluetoothRemoteGATTService.prototype.getCharacteristics = function (characteristic) {
-    // like Chrome: an invalid UUID is a rejected promise, not a synchronous throw
+    // 与 Chrome 一样：无效 UUID 返回被拒绝的 promise，而不是同步抛出
     var want;
     try { want = characteristic === undefined ? null : uuid(characteristic); } catch (e) { return Promise.reject(e); }
-    if (want && BLOCKED_CHARS.indexOf(want) >= 0)   // Chrome: SecurityError, not NotFoundError
+    if (want && BLOCKED_CHARS.indexOf(want) >= 0)   // Chrome：SecurityError，而不是 NotFoundError
       return Promise.reject(domErr('SecurityError', 'getCharacteristic(s) called with blocklisted UUID.'));
     return this._characteristics().then(function (all) {
       var r = all.filter(function (c) { return !want || c.uuid === want; });
@@ -220,7 +222,7 @@
     try { this._check(); var bytes = toBytes(value); } catch (e) { return Promise.reject(e); }
     var canWrite = mode === 'response' ? this.properties.write
       : mode === 'noresponse' ? this.properties.writeWithoutResponse
-      : this.properties.write || this.properties.writeWithoutResponse;   // 'auto' (deprecated writeValue())
+      : this.properties.write || this.properties.writeWithoutResponse;   // 'auto'（已废弃的 writeValue()）
     if (!canWrite) return Promise.reject(domErr('NotSupportedError', 'GATT operation not permitted.'));
     if (bytes.length > 512) return Promise.reject(domErr('InvalidModificationError', 'Value can\'t exceed 512 bytes.'));
     if (BLOCKED_CHAR_WRITES.indexOf(this.uuid) >= 0) return Promise.reject(domErr('SecurityError', 'writeValue() called on blocklisted object.'));
@@ -243,8 +245,8 @@
   CP.stopNotifications = function () {
     var self = this;
     if (!this.service.device.gatt.connected) return Promise.resolve(this);
-    // a real failure here must surface as a rejection like startNotifications() above - swallowing
-    // it as success would let a caller believe notifications are off when they are not
+    // 这里的真实失败必须像上面的 startNotifications() 一样以拒绝的形式暴露——把它吞掉当成功，
+    // 会让调用者以为通知已关闭而实际上没有
     return call('stopNotify', this._args()).then(function () { return self; },
       function (e) { throw domErr(e.name || 'NetworkError', e.message); });
   };
@@ -257,16 +259,16 @@
     o = o || {};
     var out = { acceptAllDevices: !!o.acceptAllDevices, filters: [], optionalServices: [] };
     var hasFilters = !!(o.filters && o.filters.length);
-    if (out.acceptAllDevices === hasFilters)   // exactly one of the two (spec)
+    if (out.acceptAllDevices === hasFilters)   // 两者必须恰好有一个（规范）
       throw new TypeError('Failed to execute \'requestDevice\' on \'Bluetooth\': Either \'filters\' should be present or \'acceptAllDevices\' should be true, but not both.');
     if (o.exclusionFilters !== undefined) {
-      // spec: exclusionFilters need filters and must not be empty (TypeError); non-empty ones are not implemented
+      // 规范：exclusionFilters 需要 filters 且不能为空（TypeError）；非空的未实现
       if (!hasFilters || !Array.isArray(o.exclusionFilters) || !o.exclusionFilters.length)
         throw new TypeError('Failed to execute \'requestDevice\' on \'Bluetooth\': \'exclusionFilters\' must contain at least one filter and requires \'filters\'.');
       throw domErr('NotSupportedError', 'exclusionFilters are not supported by this app.');
     }
     (o.filters || []).forEach(function (f) {
-      // not implemented natively: refuse instead of silently matching every device
+      // 原生端未实现：直接拒绝，而不是悄悄匹配所有设备
       if (f.manufacturerData || f.serviceData) throw domErr('NotSupportedError', 'manufacturerData / serviceData filters are not supported by this app.');
       if (f.name === undefined && f.namePrefix === undefined && !(f.services && f.services.length))
         throw new TypeError('Failed to execute \'requestDevice\' on \'Bluetooth\': A filter must restrict the devices in some way.');
@@ -283,7 +285,7 @@
   bluetooth.requestDevice = function (options) {
     var opts;
     try { opts = normalizeOptions(options); } catch (e) { return Promise.reject(e); }
-    // the ble-chooser plugin renders a custom picker; otherwise the native dialog is used
+    // ble-chooser 插件会渲染自定义选择框；否则使用原生对话框
     var picker = App.chooser && typeof App.chooser.request === 'function'
       ? App.chooser.request(opts) : call('requestDevice', [opts]);
     return picker.then(function (r) {
@@ -296,19 +298,17 @@
   };
   bluetooth.getAvailability = function () { return call('availability', []); };
   bluetooth.getDevices = function () {
-    // defensive copy + filter: callers must not get a live reference into our internal registry
-    // (mutating the returned array/elements must not affect `devices`), and a falsy/half-removed
-    // entry (forget() runs synchronously but a future change could leave a gap mid-iteration)
-    // must never be handed to the page as a usable BluetoothDevice.
+    // 防御性复制 + 过滤：调用者不能拿到指向内部注册表的活引用（修改返回的数组/元素不能影响
+    // `devices`），而且假值/删到一半的条目（forget() 是同步执行的，但将来的改动可能在迭代中途留下空洞）
+    // 绝不能作为可用的 BluetoothDevice 交给页面。
     return Promise.resolve(Object.keys(devices).map(function (k) { return devices[k]; }).filter(Boolean));
   };
   bluetooth.onavailabilitychanged = null;
   try {
     Object.defineProperty(navigator, 'bluetooth', { value: bluetooth, configurable: true, enumerable: true });
   } catch (e) {
-    // some WebView builds may already have a non-configurable navigator.bluetooth (or ship a real,
-    // sealed implementation) - falling back to a plain assignment keeps the polyfill usable there
-    // instead of the whole core script aborting with an uncaught exception.
+    // 某些 WebView 版本可能已有不可配置的 navigator.bluetooth（或自带真正的、密封的实现）——
+    // 回退到普通赋值能让 polyfill 在那里仍可用，而不是整个 core 脚本因未捕获异常而中止。
     console.error('[BeeApp] navigator.bluetooth defineProperty failed', e);
     try { navigator.bluetooth = bluetooth; } catch (e2) { console.error('[BeeApp] navigator.bluetooth assignment failed too', e2); }
   }
@@ -320,7 +320,7 @@
     canonicalUUID: canonical, getService: uuid, getCharacteristic: uuid, getDescriptor: uuid
   };
 
-  // ---------------------------------------------------------------- native -> js events
+  // ---------------------------------------------------------------- 原生 -> js 事件
   App.native.on('notify', function (d) {
     var key = d.device + '|' + d.service + '|' + d.serviceInstance + '|' + d.uuid + '|' + d.instance;
     var ch = chars[key];

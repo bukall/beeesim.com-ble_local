@@ -20,7 +20,7 @@ import org.json.JSONObject;
 import org.json.JSONTokener;
 
 
-/** JavaScript interface of the settings page (window.BeeShell). All methods return JSON strings. */
+/** 设置页的 JavaScript 接口（window.BeeShell）。所有方法都返回 JSON 字符串。 */
 final class ShellBridge {
     private final SettingsActivity act;
     private final WebView web;
@@ -29,7 +29,7 @@ final class ShellBridge {
     private final SharedPreferences app;
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    /** receives the events of a (possibly already running) sync for this screen */
+    /** 为本页面接收同步（可能已在运行）的事件 */
     private final SiteSync.Listener syncListener = new SiteSync.Listener() {
         long last;
         @Override public void progress(int files, String path) {
@@ -55,12 +55,12 @@ final class ShellBridge {
         SiteSync.attach(syncListener);
     }
 
-    /** called from SettingsActivity.onDestroy: stop sending sync events to this (destroyed) page */
+    /** 由 SettingsActivity.onDestroy 调用：不再向这个（已销毁的）页面发送同步事件 */
     void detach() { SiteSync.detach(syncListener); }
 
     private void emit(String type, JSONObject data) {
         main.post(() -> {
-            if (act.isFinishing() || act.isDestroyed()) return;   // page already gone
+            if (act.isFinishing() || act.isDestroyed()) return;   // 页面已不在
             web.evaluateJavascript("window.shell&&shell.onEvent(" + JSONObject.quote(type) + "," + data + ")", null);
         });
     }
@@ -79,7 +79,7 @@ final class ShellBridge {
             a.put("model", Build.MANUFACTURER + " " + Build.MODEL);
             String wv = "";
             if (Build.VERSION.SDK_INT >= 26) {
-                @android.annotation.SuppressLint("WebViewApiAvailability")   // no AndroidX in this app; guarded by SDK >= 26
+                @android.annotation.SuppressLint("WebViewApiAvailability")   // 本应用不用 AndroidX；已由 SDK >= 26 判断保护
                 PackageInfo w = WebView.getCurrentWebViewPackage();
                 if (w != null) wv = w.packageName + " " + w.versionName;
             }
@@ -121,7 +121,9 @@ final class ShellBridge {
     @JavascriptInterface
     public void setPluginEnabled(String vid, String pid, boolean on) {
         if (!act.isTrustedPage()) return;
-        pm.setEnabled(vid, pid, on);
+        if (!pm.setEnabled(vid, pid, on)) {
+            main.post(() -> Toast.makeText(act, I18n.t("设置保存失败", "Could not save the setting"), Toast.LENGTH_SHORT).show());
+        }
         act.applyTheme();
     }
 
@@ -130,7 +132,9 @@ final class ShellBridge {
         if (!act.isTrustedPage()) return;
         Object val;
         try { val = new JSONTokener(json).nextValue(); } catch (Exception e) { val = json; }
-        pm.setSetting(vid, pid, key, val, true);
+        if (!pm.setSetting(vid, pid, key, val, true)) {
+            main.post(() -> Toast.makeText(act, I18n.t("设置保存失败", "Could not save the setting"), Toast.LENGTH_SHORT).show());
+        }
         act.applyTheme();
     }
 
@@ -144,7 +148,7 @@ final class ShellBridge {
     @JavascriptInterface
     public boolean activate(String vid) {
         if (!act.isTrustedPage()) return false;
-        if (vm.get(vid) == null) return false;   // caller must not claim success for a version that no longer exists
+        if (vm.get(vid) == null) return false;   // 版本已不存在时，调用方不能报告成功
         vm.setActive(vid);
         act.applyTheme();
         return true;
@@ -156,7 +160,7 @@ final class ShellBridge {
         return vm.delete(vid);
     }
 
-    /** returns false when a sync is already running (its events still arrive on this page) */
+    /** 已有同步在运行时返回 false（其事件仍会送到本页面） */
     @JavascriptInterface
     public boolean sync() {
         if (!act.isTrustedPage()) return false;
@@ -164,7 +168,7 @@ final class ShellBridge {
         return SiteSync.start(act);
     }
 
-    /** result of a sync that finished while no settings page was open, as JSON (or "null"), returned once */
+    /** 在没有打开设置页时完成的同步结果，JSON 格式（或 "null"），只返回一次 */
     @JavascriptInterface
     public String takeSyncResult() {
         if (!act.isTrustedPage()) return "null";
@@ -177,8 +181,8 @@ final class ShellBridge {
         if (!act.isTrustedPage()) return;
         main.post(() -> {
             web.clearCache(true);
-            // this clears the settings page's OWN WebView; the main page lives in a different
-            // Activity/WebView that only sees "dirty" on its next onResume() (see MainActivity)
+            // 这里清的是设置页“自己的” WebView；主页面在另一个 Activity/WebView 中，
+            // 要到它下一次 onResume() 才会看到 "dirty"（见 MainActivity）
             app.edit().putBoolean("clear_main_webview_cache", true).apply();
             app.edit().putBoolean("dirty", true).apply();
             Toast.makeText(act, I18n.t("网页缓存已清除", "Web cache cleared"), Toast.LENGTH_SHORT).show();
@@ -191,8 +195,8 @@ final class ShellBridge {
         main.post(() -> {
             WebStorage.getInstance().deleteAllData();
             web.clearCache(true);
-            app.edit().putBoolean("clear_main_webview_cache", true).apply();   // see MainActivity.onResume()
-            BleLog.clearEsim();   // the saved eSIM direct-download log (SM-DP+ hosts, times) goes with the web data
+            app.edit().putBoolean("clear_main_webview_cache", true).apply();   // 见 MainActivity.onResume()
+            BleLog.clearEsim();   // 已保存的 eSIM 直连下载日志（SM-DP+ 主机、时间）随网页数据一起清除
             CookieManager.getInstance().removeAllCookies(done -> {
                 CookieManager.getInstance().flush();
                 app.edit().putBoolean("dirty", true).apply();
@@ -207,7 +211,7 @@ final class ShellBridge {
         return BleLog.dump();
     }
 
-    /** saved eSIM direct-download log (files/logs/esim.log, survives restarts) */
+    /** 已保存的 eSIM 直连下载日志（files/logs/esim.log，重启后仍保留） */
     @JavascriptInterface
     public String esimLog() {
         if (!act.isTrustedPage()) return "null";
@@ -255,7 +259,7 @@ final class ShellBridge {
     public void setPref(String key, boolean value) {
         if (!act.isTrustedPage()) return;
         if (!key.matches("web_debug|exit_confirm|log_data")) return;
-        // all three apply live (below / read on use): no "dirty" -> no page reload, BLE stays connected
+        // 三项都实时生效（在下方生效 / 使用时读取）：不设 "dirty" -> 页面不重载，BLE 保持连接
         app.edit().putBoolean(key, value).apply();
         if ("log_data".equals(key)) BleBridge.logData = value;
         if ("web_debug".equals(key)) main.post(() -> WebView.setWebContentsDebuggingEnabled(value));

@@ -12,8 +12,8 @@ android {
         targetSdk 36
         versionCode 4
         versionName '1.2.0'
-        // safe default for any build type/flavor added later that doesn't set its own value
-        // (shortcuts.xml / SettingsActivity export rely on this placeholder always resolving)
+        // 安全默认值，供以后新增、未自行设置该值的 build type / flavor 使用
+        // （shortcuts.xml / SettingsActivity 的 export 依赖这个占位符始终能解析）
         manifestPlaceholders = [settingsExported: 'false']
     }
 
@@ -41,8 +41,8 @@ android {
     }
 
     buildTypes {
-        // SettingsActivity: launcher shortcuts start it as this app, so it needs no export. Only the
-        // debug build exports it, because the test suite opens it with `adb shell am start -n`.
+        // SettingsActivity：启动器快捷方式以本 App 的身份启动它，因此无需 export。只有
+        // debug 构建会 export 它，因为测试套件要用 `adb shell am start -n` 打开它。
         debug {
             manifestPlaceholders = [settingsExported: 'true']
         }
@@ -59,7 +59,7 @@ android {
     }
 
     lint {
-        // part of the regular checks (tmp/check.cmd, README): any lint error fails the build
+        // 属于常规检查的一部分（tmp/check.cmd、README）：任何 lint 错误都会让构建失败
         abortOnError true
         checkReleaseBuilds true
     }
@@ -71,9 +71,9 @@ android {
 }
 
 dependencies {
-    // JVM unit tests only (app/src/test): pure-Java rules such as SiteRefs; not packaged in the APK
+    // 仅用于 JVM 单元测试（app/src/test）：SiteRefs 之类的纯 Java 规则；不会打包进 APK
     testImplementation 'junit:junit:4.13.2'
-    // the real org.json for JVM tests (android.jar only has stubs that throw)
+    // JVM 测试用真正的 org.json（android.jar 里只有会抛异常的桩实现）
     testImplementation 'org.json:json:20240303'
 }
 
@@ -81,8 +81,8 @@ if (!rootProject.file('keystore.properties').exists()) {
     logger.warn('keystore.properties not found: the release APK is signed with the DEBUG key (not for publishing)')
 }
 
-// res/xml/shortcuts.xml cannot use ${applicationId}: every variant's FINAL applicationId (incl. an
-// applicationIdSuffix of a build type / flavor) must match it, otherwise the shortcuts silently break.
+// res/xml/shortcuts.xml 不能使用 ${applicationId}：每个 variant 的最终 applicationId（包括 build type / flavor
+// 的 applicationIdSuffix）都必须与其一致，否则快捷方式会悄无声息地失效。
 androidComponents {
     onVariants(selector().all()) { variant ->
         def cap = variant.name.substring(0, 1).toUpperCase() + variant.name.substring(1)

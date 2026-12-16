@@ -1,13 +1,13 @@
-// Shared helpers for the on-device test suite (debug build; WebView debugging must be enabled).
-// Everything goes through adb + the Chrome DevTools Protocol of the app's WebViews.
+// 设备端测试套件的共用辅助函数（debug 构建；必须启用 WebView 调试）。
+// 一切都通过 adb + App 各 WebView 的 Chrome DevTools Protocol 完成。
 'use strict';
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-// adb: $ADB, else <sdk>/platform-tools/adb from $ANDROID_HOME / $ANDROID_SDK_ROOT / local.properties
-// (sdk.dir, written by Android Studio, gitignored), else plain "adb" from PATH. No machine path in the repo.
+// adb：优先 $ADB，否则取 $ANDROID_HOME / $ANDROID_SDK_ROOT / local.properties 里的 <sdk>/platform-tools/adb
+// （sdk.dir，由 Android Studio 写入，已 gitignore），再否则用 PATH 中的 "adb"。仓库里不写任何本机路径。
 function findAdb() {
   if (process.env.ADB) return process.env.ADB;
   const exe = process.platform === 'win32' ? 'adb.exe' : 'adb';
@@ -15,7 +15,7 @@ function findAdb() {
   if (!sdk) {
     try {
       const m = fs.readFileSync(path.join(ROOT, 'local.properties'), 'utf8').match(/^sdk\.dir=(.*)$/m);
-      if (m) sdk = m[1].trim().replace(/\\(.)/g, '$1');   // properties escaping: C\:\\x -> C:\x
+      if (m) sdk = m[1].trim().replace(/\\(.)/g, '$1');   // properties 转义：C\:\\x -> C:\x
     } catch (e) { }
   }
   const p = sdk ? path.join(sdk, 'platform-tools', exe) : null;
@@ -30,7 +30,7 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-// With several phones attached, ADB_SERIAL (or the first device) is used for every command.
+// 连接了多部手机时，每条命令都使用 ADB_SERIAL（或第一台设备）。
 let serial = process.env.ADB_SERIAL || null;
 function withSerial(args) {
   if (args[0] === 'devices') return args;
@@ -40,13 +40,13 @@ function withSerial(args) {
   }
   return serial ? ['-s', serial, ...args] : args;
 }
-/** returns stdout (+stderr on failure). Failures of non-shell commands are reported, not swallowed. */
+/** 返回 stdout（失败时加上 stderr）。非 shell 命令的失败会被报告，而不是吞掉。 */
 function adb(...args) {
   try {
     return execFileSync(ADB, withSerial(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }).trim();
   } catch (e) {
     const out = ((e.stdout || '') + (e.stderr || '')).trim();
-    // "shell" exit codes are often meaningful (grep / pidof found nothing): only warn for adb itself
+    // "shell" 的退出码往往是有意义的（grep / pidof 什么也没找到）：只对 adb 本身的失败发出警告
     if (args[0] !== 'shell') console.warn(`  [adb ${args.slice(0, 2).join(' ')}] failed: ${out.split('\n')[0]}`);
     return out;
   }
@@ -54,9 +54,23 @@ function adb(...args) {
 function adbBin(...args) {
   return execFileSync(ADB, withSerial(args), { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
 }
+/** 与 adb() 类似，但失败时会抛出异常（用于失败必须中止运行的步骤，例如安装 APK） */
+function adbStrict(...args) {
+  try {
+    return execFileSync(ADB, withSerial(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }).trim();
+  } catch (e) {
+    // 第一行往往只是进度（"Performing Streamed Install"）：报告说明原因的那一行
+    // （adb: failed... / Failure [...] / error:），否则报告最后一个非空行
+    const lines = ((e.stdout || '') + '\n' + (e.stderr || '')).split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const why = lines.find(s => /failure|failed|error/i.test(s)) || lines[lines.length - 1] || ('exit code ' + e.status);
+    const what = args[0] === 'shell' ? ['shell', args[1]].join(' ') : args.slice(0, 2).join(' ');
+    throw new Error(`adb ${what} failed: ${why}`);
+  }
+}
 const shell = (cmd) => adb('shell', cmd);
+const shellStrict = (cmd) => adbStrict('shell', cmd);
 
-// ------------------------------------------------------------------ device state
+// ------------------------------------------------------------------ 设备状态
 function device() {
   const list = adb('devices').split('\n').slice(1).filter(l => /\tdevice\s*$/.test(l)).map(l => l.split('\t')[0]);
   if (!list.length) throw new Error('no adb device connected');
@@ -65,43 +79,46 @@ function device() {
   if (list.length > 1) console.log('  several devices attached, using ' + serial + ' (set ADB_SERIAL to choose)');
   return serial;
 }
-let savedStayOn = null;   // user's "stay awake while charging" value before the first wakeAndUnlock
+let savedStayOn = null;   // 第一次 wakeAndUnlock 之前用户的“充电时保持唤醒”设置值
 function wakeAndUnlock() {
-  shell('input keyevent KEYCODE_WAKEUP');
+  shellStrict('input keyevent KEYCODE_WAKEUP');
   if (savedStayOn === null) {
-    const v = shell('settings get global stay_on_while_plugged_in').trim();
+    const v = shellStrict('settings get global stay_on_while_plugged_in').trim();
     savedStayOn = /^\d+$/.test(v) ? v : '0';
   }
-  shell('svc power stayon usb');          // keep the screen on while plugged in (undone by restoreScreen)
-  shell('wm dismiss-keyguard');
+  shellStrict('svc power stayon usb');          // 插着线时保持屏幕常亮（由 restoreScreen 撤销）
+  shell('wm dismiss-keyguard');                 // 旧系统可能没有这个命令：失败不致命
   return !/isKeyguardShowing=true/.test(shell('dumpsys window | grep isKeyguardShowing'));
 }
-/** undoes wakeAndUnlock's "stay awake while charging" so the phone behaves normally after a run */
+/** 撤销 wakeAndUnlock 设置的“充电时保持唤醒”，让手机在运行结束后恢复正常 */
 function restoreScreen() {
   if (!hasDevice() || savedStayOn === null) return;
-  shell('settings put global stay_on_while_plugged_in ' + savedStayOn);   // exactly the user's previous value
+  shellStrict('settings put global stay_on_while_plugged_in ' + savedStayOn);   // 恰好恢复为用户之前的值
 }
-/** test runs need the runtime permissions; a pending system permission dialog would block everything */
+/** 测试运行需要运行时权限；一个待处理的系统权限对话框会阻塞一切 */
 function grantPermissions() {
   if (/GrantPermissionsActivity/.test(topActivity())) { back(); }
-  for (const perm of ['BLUETOOTH_SCAN', 'BLUETOOTH_CONNECT', 'CAMERA'])
-    shell(`pm grant ${PKG} android.permission.${perm}`);
-  return !/granted=false/.test(shell(`dumpsys package ${PKG} | grep -E "BLUETOOTH_(SCAN|CONNECT): granted"`));
+  const sdk = parseInt(shellStrict('getprop ro.build.version.sdk'), 10) || 0;
+  // Android 12+ 用 BLUETOOTH_SCAN/CONNECT；更早的版本只有位置权限（对不存在的权限执行 pm grant 会失败）
+  const perms = sdk >= 31 ? ['BLUETOOTH_SCAN', 'BLUETOOTH_CONNECT', 'CAMERA'] : ['ACCESS_FINE_LOCATION', 'CAMERA'];
+  for (const perm of perms) shellStrict(`pm grant ${PKG} android.permission.${perm}`);
+  const names = perms.map(p => p + ': granted').join('|');
+  return !/granted=false/.test(shell(`dumpsys package ${PKG} | grep -E "${names}"`));
 }
 function pid() { return shell('pidof ' + PKG).split(/\s+/)[0] || ''; }
 function startMain({ fresh = false } = {}) {
   if (fresh) shell('am force-stop ' + PKG);
   shell('am start -n ' + MAIN);
 }
-/** flags: e.g. 0x10008000 = NEW_TASK|CLEAR_TASK, what the launcher uses for static shortcuts */
+/** flags：例如 0x10008000 = NEW_TASK|CLEAR_TASK，即启动器启动静态快捷方式时使用的值 */
 function startSettings(page, flags) {
   shell('am start' + (flags ? ' -f ' + flags : '') + ' -n ' + SETTINGS + (page ? ' --es page ' + page : ''));
 }
-/** colour of one screen pixel (device pixels), read from a raw screencap: {r, g, b} */
+/** 屏幕上某个像素（设备像素）的颜色，从原始 screencap 中读取：{r, g, b} */
 function pixel(x, y) {
   const buf = adbBin('exec-out', 'screencap');
   const w = buf.readUInt32LE(0), h = buf.readUInt32LE(4);
-  const header = buf.length - w * h * 4;           // 12 or 16 bytes depending on the Android version
+  const header = buf.length - w * h * 4;           // 12 或 16 字节，取决于 Android 版本
   const o = header + (Math.round(y) * w + Math.round(x)) * 4;
   return { r: buf[o], g: buf[o + 1], b: buf[o + 2], w, h };
 }
@@ -121,34 +138,42 @@ function screenshot(name) {
   fs.writeFileSync(file, adbBin('exec-out', 'screencap', '-p'));
   return file;
 }
-/** true when an adb device is attached (logcat would otherwise block forever "waiting for device") */
+/** 连接了 adb 设备时为 true（否则 logcat 会永远阻塞在 "waiting for device"） */
 function hasDevice() { return /\tdevice\s*$/m.test(adb('devices')); }
 function logcat(tags = ['BeeSIM', 'BeeBLE', 'BeeSync', 'BeeShell', 'AndroidRuntime']) {
   if (!hasDevice()) return '';
   return adb('logcat', '-d', '-v', 'time', '-s', ...tags.map(t => t + ':*'));
 }
 function clearLog() { if (hasDevice()) adb('logcat', '-c'); }
-/** current Wi-Fi / mobile-data switches, so a test can restore exactly what the user had */
-// Reads the user's SWITCHES, not the current connections: while Wi-Fi is connected Android usually keeps
-// no cellular network up, so "is there a cellular NetworkAgent" would wrongly report data as off and the
-// restore step would then switch the user's mobile data off. Unknown values count as ON (restoring
-// something that was off is harmless, switching off what was on is not).
+/** 当前的 Wi-Fi / 移动数据开关，便于测试精确恢复用户原来的状态 */
+// 读取的是用户的“开关”，而不是当前的连接：连着 Wi-Fi 时 Android 通常不会保持任何
+// 蜂窝网络在线，所以“有没有蜂窝 NetworkAgent”会错误地报告数据已关，恢复步骤随后就会
+// 把用户的移动数据关掉。读不出来的开关为 null（未知）：绝不猜测——需要切换它的测试拒绝运行（见 offline.test.js）。
 function networkState() {
-  const wifiOn = shell('settings get global wifi_on').trim();
-  const dataOn = shell('settings get global mobile_data').trim();
-  return {
-    wifi: /^[0-9]+$/.test(wifiOn) ? wifiOn !== '0' : /Wifi is enabled/.test(shell('cmd wifi status 2>/dev/null | head -1')),
-    data: /^[0-9]+$/.test(dataOn) ? dataOn !== '0' : true
-  };
+  const num = (k) => { const v = shell('settings get global ' + k).trim(); return /^[0-9]+$/.test(v) ? v !== '0' : null; };
+  // 双卡系统按 SIM 分别保存开关（mobile_data1、mobile_data2...），可能不设置不带后缀的键
+  let data = num('mobile_data');
+  if (data === null) {
+    const per = [1, 2].map(i => num('mobile_data' + i)).filter(v => v !== null);
+    if (per.length) data = per.some(Boolean);
+  }
+  let wifi = num('wifi_on');
+  if (wifi === null) {
+    const st = shell('cmd wifi status 2>/dev/null | head -1');
+    wifi = /Wifi is enabled/.test(st) ? true : /Wifi is disabled/.test(st) ? false : null;
+  }
+  return { wifi, data };
 }
-/** Wi-Fi + mobile data on/off (or restore a saved state). Always restore in a finally block! */
+/** 打开/关闭 Wi-Fi + 移动数据（或恢复已保存的状态；null = 未知开关则不动它）。务必在 finally 块中恢复！ */
 function network(on, saved) {
   const wifi = saved ? saved.wifi : on, data = saved ? saved.data : on;
-  shell(wifi ? 'svc wifi enable' : 'svc wifi disable');
-  shell(wifi ? 'cmd wifi set-wifi-enabled enabled' : 'cmd wifi set-wifi-enabled disabled');
-  shell(data ? 'svc data enable' : 'svc data disable');
+  if (wifi !== null) {
+    shell(wifi ? 'svc wifi enable' : 'svc wifi disable');
+    shell(wifi ? 'cmd wifi set-wifi-enabled enabled' : 'cmd wifi set-wifi-enabled disabled');
+  }
+  if (data !== null) shell(data ? 'svc data enable' : 'svc data disable');
 }
-/** "has a default network" – ICMP ping is blocked on many networks, so ask the connectivity service */
+/** “有默认网络” – 许多网络屏蔽了 ICMP ping，所以去问 connectivity 服务 */
 function online() {
   const m = shell('dumpsys connectivity | grep -m1 "Active default network"');
   return /Active default network: \d+/.test(m);
@@ -175,7 +200,7 @@ async function page(match, { timeout = 15000 } = {}) {
         const target = list.filter(x => x.type === 'page' && x.url.includes(match)).pop();
         if (!target) throw new Error('no page matching ' + match + ' in ' + JSON.stringify(list.map(x => x.url)));
         return await connect(target.webSocketDebuggerUrl, target.url, port);
-      } catch (e) { adb('forward', '--remove', 'tcp:' + port); throw e; }   // no leaked forwards
+      } catch (e) { adb('forward', '--remove', 'tcp:' + port); throw e; }   // 不遗留端口转发
     } catch (e) { lastErr = e; await sleep(600); }
   }
   throw lastErr;
@@ -187,18 +212,23 @@ async function connect(wsUrl, url, port) {
   const pend = {}, listeners = [];
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
-    if (d.id && pend[d.id]) { pend[d.id](d); delete pend[d.id]; } else listeners.forEach(f => f(d));
+    const p = d.id && pend[d.id];
+    if (p) { delete pend[d.id]; p.resolve(d); } else listeners.forEach(f => f(d));
   };
-  // every DevTools call has a timeout: a closed page / dropped socket must fail the step, not hang the run
-  const send = (method, params = {}, timeout = 60000) => new Promise((r, j) => {
-    // a closed socket would silently drop the message: fail at once instead of waiting for the timeout
-    if (ws.readyState !== 1) return j(new Error('DevTools socket closed: ' + method));
+  // 每个 DevTools 调用都有超时：页面关闭 / socket 断开必须让该步骤失败，而不是让整个运行挂起
+  const send = (method, params = {}, timeout = 60000) => new Promise((resolve, reject) => {
+    // 已关闭的 socket 会悄悄丢弃消息：立即失败，而不是等到超时
+    if (ws.readyState !== 1) return reject(new Error('DevTools socket closed: ' + method));
     const i = ++id;
-    const t = setTimeout(() => { delete pend[i]; j(new Error('CDP timeout: ' + method)); }, timeout);
-    pend[i] = (d) => { clearTimeout(t); r(d); };
-    try { ws.send(JSON.stringify({ id: i, method, params })); } catch (e) { clearTimeout(t); delete pend[i]; j(e); }
+    const t = setTimeout(() => { delete pend[i]; reject(new Error('CDP timeout: ' + method)); }, timeout);
+    pend[i] = {
+      resolve: (d) => { clearTimeout(t); resolve(d); },
+      reject: (e) => { clearTimeout(t); reject(e); }
+    };
+    try { ws.send(JSON.stringify({ id: i, method, params })); } catch (e) { clearTimeout(t); delete pend[i]; reject(e); }
   });
-  ws.onclose = () => { Object.keys(pend).forEach(k => { const f = pend[k]; delete pend[k]; f({ result: { exceptionDetails: { text: 'DevTools socket closed' } } }); }); };
+  // 断开时让所有挂起的调用以失败结束（不能伪造成功结果，否则 shot() 等非 ev() 调用会把断开当成功）
+  ws.onclose = () => { Object.keys(pend).forEach(k => { const p = pend[k]; delete pend[k]; p.reject(new Error('DevTools socket closed')); }); };
   const ev = async (expr) => {
     const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true });
     if (r.result.exceptionDetails) throw new Error('JS: ' + (r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text));
@@ -216,7 +246,7 @@ async function connect(wsUrl, url, port) {
     const r = await send('Page.captureScreenshot', { format: 'jpeg', quality: 65 });
     if (r.result && r.result.data) fs.writeFileSync(path.join(OUT, name + '.jpg'), Buffer.from(r.result.data, 'base64'));
   };
-  /** real finger tap on a CSS-pixel point of this WebView (the WebView starts below the status bar) */
+  /** 在此 WebView 的某个 CSS 像素点上真实地点击一下（WebView 从状态栏下方开始） */
   const tapCss = async (x, y, offsetTopPx) => {
     const dpr = await ev('devicePixelRatio');
     tapPx(x * dpr, (offsetTopPx == null ? statusBarPx() : offsetTopPx) + y * dpr);
@@ -224,7 +254,7 @@ async function connect(wsUrl, url, port) {
   return { ws, send, ev, waitFor, shot, tapCss, on: (f) => listeners.push(f), url, close: () => { try { ws.close(); } catch (e) { } if (port) adb('forward', '--remove', 'tcp:' + port); } };
 }
 
-// ------------------------------------------------------------------ reporting
+// ------------------------------------------------------------------ 报告
 function short(v) {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
   return s && s.length > 240 ? s.slice(0, 240) + '…' : s;
@@ -236,7 +266,7 @@ class Suite {
     console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${info !== undefined ? '  ' + short(info) : ''}`);
     return !!ok;
   }
-  /** runs fn, a thrown error counts as a failed check */
+  /** 运行 fn，抛出的错误算作一次失败的检查 */
   async step(name, fn) {
     try { return await fn(); } catch (e) { this.check(name, false, String(e.message || e)); return null; }
   }
@@ -254,16 +284,18 @@ async function runSuite(name, fn) {
   try { await fn(s); } catch (e) { s.check('suite crashed', false, String(e.stack || e)); }
   return s.done();
 }
-/** call at the bottom of a suite file: lets `node tools/test/<suite>.js` run it standalone */
+/** 在测试套件文件末尾调用：使 `node tools/test/<suite>.js` 可以单独运行它 */
 function standalone(mod, name, fn) {
   if (require.main !== mod) return;
   device();
-  if (!wakeAndUnlock()) console.log('WARNING: screen is locked – unlock the phone');
-  if (!grantPermissions()) console.log('WARNING: Bluetooth permissions missing');
-  runSuite(name, fn).then(r => { restoreScreen(); process.exit(r.total > 0 && r.pass === r.total ? 0 : 1); });   // 0 checks is not a pass (same as run.js)
+  try {
+    if (!wakeAndUnlock()) console.log('WARNING: screen is locked – unlock the phone');
+    if (!grantPermissions()) { console.log('Bluetooth permissions could not be granted, stopping'); process.exit(2); }
+  } catch (e) { console.log(e.message + ', stopping'); process.exit(2); }
+  runSuite(name, fn).then(r => { restoreScreen(); process.exit(r.total > 0 && r.pass === r.total ? 0 : 1); });
 }
 
 module.exports = {
   ROOT, ADB, PKG, OUT, sleep, adb, shell, device, hasDevice, wakeAndUnlock, restoreScreen, pixel, grantPermissions, pid, startMain, startSettings, topActivity,
-  statusBarPx, tapPx, swipePx, back, screenshot, logcat, clearLog, network, networkState, online, waitOnline, page, Suite, runSuite, standalone
+  statusBarPx, tapPx, swipePx, back, screenshot, logcat, clearLog, network, networkState, online, waitOnline, page, Suite, runSuite, standalone, adbStrict
 };

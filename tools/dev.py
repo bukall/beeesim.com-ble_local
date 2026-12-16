@@ -1,14 +1,14 @@
-# Small adb helper used during device testing.
-#   python tools/dev.py shot <name>            -> test-shots/<name>.png (+ _s.jpg preview)
+# 真机测试时使用的小型 adb 辅助脚本。
+#   python tools/dev.py shot <name>            -> test-shots/<name>.png （另生成 _s.jpg 预览图）
 #   python tools/dev.py tap <x> <y>
-#   python tools/dev.py log [tags...]          -> dump filtered logcat
+#   python tools/dev.py log [tags...]          -> 导出过滤后的 logcat
 #   python tools/dev.py clearlog
 import os, re, subprocess, sys
 
 
 def find_adb():
-    """same lookup as tools/test/lib.js: $ADB, then <sdk>/platform-tools from $ANDROID_HOME /
-    $ANDROID_SDK_ROOT / local.properties sdk.dir (gitignored), else "adb" from PATH"""
+    """查找顺序与 tools/test/lib.js 相同：先 $ADB，再取 $ANDROID_HOME /
+    $ANDROID_SDK_ROOT / local.properties 的 sdk.dir（已被 gitignore）下的 <sdk>/platform-tools，否则用 PATH 里的 "adb"。"""
     if os.environ.get("ADB"):
         return os.environ["ADB"]
     exe = "adb.exe" if os.name == "nt" else "adb"
@@ -37,7 +37,8 @@ def adb(*a, **kw):
 def shot(name):
     png = os.path.join(OUT, name + ".png")
     data = adb("exec-out", "screencap", "-p").stdout
-    open(png, "wb").write(data)
+    with open(png, "wb") as f:
+        f.write(data)
     try:
         from PIL import Image
         im = Image.open(png).convert("RGB")
@@ -47,11 +48,22 @@ def shot(name):
         print("preview failed", e)
     print("saved", png, len(data))
 
+USAGE = "usage: dev.py shot <name> | tap <x> <y> | log [tags...] | clearlog"
+
 if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print(USAGE)
+        sys.exit(2)
     cmd = sys.argv[1]
     if cmd == "shot":
+        if len(sys.argv) < 3:
+            print(USAGE)
+            sys.exit(2)
         shot(sys.argv[2])
     elif cmd == "tap":
+        if len(sys.argv) < 4:
+            print(USAGE)
+            sys.exit(2)
         adb("shell", "input", "tap", sys.argv[2], sys.argv[3])
     elif cmd == "clearlog":
         adb("logcat", "-c")
@@ -59,3 +71,6 @@ if __name__ == "__main__":
         tags = sys.argv[2:] or ["BeeSIM", "BeeBLE", "BluetoothGatt", "BluetoothLeScanner", "AndroidRuntime"]
         r = adb("logcat", "-d", "-v", "time", "-s", *[t + ":*" for t in tags], text=True, encoding="utf-8", errors="replace")
         print(r.stdout[-12000:])
+    else:
+        print(USAGE)
+        sys.exit(2)
