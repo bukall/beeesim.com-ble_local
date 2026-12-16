@@ -31,6 +31,16 @@ function copyDir(a, b) {
     if (fs.statSync(x).isDirectory()) copyDir(x, y); else fs.copyFileSync(x, y);
   }
 }
+// 某些 ROM（如 MIUI）上 adb push 整个目录时，adb 创建远端目录的 chmod 会被 FUSE 拒绝
+// （remote secure_mkdirs failed: Operation not permitted）。改成先用 shell 建好目录，再逐个文件 push
+function pushDir(local, remote) {
+  L.shell(`mkdir -p '${remote}'`);
+  for (const f of fs.readdirSync(local)) {
+    const a = path.join(local, f), b = `${remote}/${f}`;
+    if (fs.statSync(a).isDirectory()) pushDir(a, b);
+    else L.adbStrict('push', a, b);
+  }
+}
 function pushFakeVersion(src) {
   const local = path.join(L.ROOT, 'tmp', TMP_ID);
   fs.rmSync(local, { recursive: true, force: true });
@@ -41,8 +51,8 @@ function pushFakeVersion(src) {
   const dst = `${extDir()}/versions/${TMP_ID}`;
   L.shell(`rm -rf '${dst}'`);
   L.shell(`mkdir -p '${extDir()}/versions'`);
-  L.adb('push', local, dst);
-  fs.rmSync(local, { recursive: true, force: true });
+  try { pushDir(local, dst); }
+  finally { fs.rmSync(local, { recursive: true, force: true }); }
   return L.shell(`ls '${extDir()}/versions'`).includes(TMP_ID);
 }
 async function settings() {
@@ -127,8 +137,8 @@ function writePrefs(name, obj) {
   const local = path.join(L.ROOT, 'tmp', name + '.json');
   fs.writeFileSync(local, JSON.stringify(obj));
   L.shell(`mkdir -p '${extDir()}/prefs'`);
-  L.adb('push', local, `${extDir()}/prefs/${name}.json`);
-  fs.rmSync(local, { force: true });
+  try { L.adbStrict('push', local, `${extDir()}/prefs/${name}.json`); }
+  finally { fs.rmSync(local, { force: true }); }
 }
 // 稳定的 stringify（键已排序），使经过设备往返后按内容比较，而不受
 // ExtPrefs 写回时恰好采用的 JSON 键顺序影响

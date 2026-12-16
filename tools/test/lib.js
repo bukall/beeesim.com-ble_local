@@ -102,8 +102,19 @@ function grantPermissions() {
   // Android 12+ 用 BLUETOOTH_SCAN/CONNECT；更早的版本只有位置权限（对不存在的权限执行 pm grant 会失败）
   const perms = sdk >= 31 ? ['BLUETOOTH_SCAN', 'BLUETOOTH_CONNECT', 'CAMERA'] : ['ACCESS_FINE_LOCATION', 'CAMERA'];
   for (const perm of perms) shellStrict(`pm grant ${PKG} android.permission.${perm}`);
-  const names = perms.map(p => p + ': granted').join('|');
-  return !/granted=false/.test(shell(`dumpsys package ${PKG} | grep -E "${names}"`));
+  // dumpsys 里还有次要用户（如小米的第二空间 User 999）的权限块，它们的 granted=false 不能算到当前用户头上：
+  // 只取当前用户的 runtime permissions 段来核对
+  const user = shellStrict('am get-current-user').trim();
+  const dump = shell(`dumpsys package ${PKG}`);
+  const at = dump.indexOf('User ' + user + ':');
+  if (at < 0) return false;
+  const rest = dump.slice(at);
+  const next = rest.slice(1).search(/\n\s*User \d+:/);
+  const block = next >= 0 ? rest.slice(0, next + 1) : rest;
+  const rt = block.indexOf('runtime permissions:');
+  if (rt < 0) return false;
+  const section = block.slice(rt);
+  return perms.every(p => new RegExp(p + ': granted=true').test(section));
 }
 function pid() { return shell('pidof ' + PKG).split(/\s+/)[0] || ''; }
 function startMain({ fresh = false } = {}) {
@@ -127,7 +138,9 @@ function topActivity() {
   return m ? m[1] : '';
 }
 function statusBarPx() {
-  const m = shell('dumpsys window | grep -m1 "type=statusBars frame"').match(/frame=\[\d+,\d+\]\[\d+,(\d+)\]/);
+  // Android 14+ 输出 InsetsSource type=ITYPE_STATUS_BAR frame=[0,0][1080,100]；旧版本是 type=statusBars frame=...
+  const out = shell('dumpsys window | grep -m1 -E "type=statusBars frame|ITYPE_STATUS_BAR frame"');
+  const m = out.match(/frame=\[\d+,\d+\]\[\d+,(\d+)\]/);
   return m ? +m[1] : 0;
 }
 function tapPx(x, y) { shell(`input tap ${Math.round(x)} ${Math.round(y)}`); }
